@@ -198,8 +198,10 @@ impl App {
             target_english: english(&target),
             fallback_english: english(fallback),
             part: None,
+            context: None,
         };
         let max_chars = self.cfg.chunk_chars;
+        let context_chars = self.cfg.chunk_context_chars;
         let n_chunks = runner::split_chunks(&req.text, max_chars).iter().filter(|c| !c.trim().is_empty()).count();
         self.parts = (n_chunks > 1).then_some((0, n_chunks));
         let timeout = Duration::from_secs(self.cfg.timeout_secs.max(5));
@@ -215,7 +217,7 @@ impl App {
         }
         std::thread::spawn(move || {
             let t = Instant::now();
-            let r = runner::translate_long(&runner, &req, max_chars, timeout, &cancel, |done, total, so_far| {
+            let r = runner::translate_long(&runner, &req, max_chars, context_chars, timeout, &cancel, |done, total, so_far| {
                 let _ = tx.send((generation, Msg::Progress(done, total, so_far.to_string())));
                 ctx.request_repaint();
             });
@@ -553,6 +555,12 @@ impl App {
                 save |= ui
                     .add(egui::DragValue::new(&mut self.cfg.chunk_chars).range(0..=20000))
                     .on_hover_text("원문이 이보다 길면 문단 단위로 나눠 차례로 번역합니다. 0이면 나누지 않습니다")
+                    .changed();
+                ui.end_row();
+                ui.label("조각 사이 문맥(자)");
+                save |= ui
+                    .add(egui::DragValue::new(&mut self.cfg.chunk_context_chars).range(0..=3000))
+                    .on_hover_text("다음 조각을 보낼 때 앞 조각의 끝부분(원문과 번역)을 이만큼 함께 보내 용어와 말투를 잇습니다. 0이면 보내지 않습니다")
                     .changed();
                 ui.end_row();
                 ui.label("시간 제한(초, 조각마다)");

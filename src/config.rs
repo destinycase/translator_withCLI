@@ -96,9 +96,11 @@ pub struct Config {
     pub history_max: usize,
     /// 원문이 이 글자 수보다 길면 나눠서 번역. 0이면 나누지 않음
     pub chunk_chars: usize,
+    /// 긴 글: 다음 조각에 함께 보낼 앞 조각의 끝부분 길이(원문·번역 각각). 0이면 보내지 않음
+    pub chunk_context_chars: usize,
 }
 
-pub const CONFIG_VERSION: u32 = 4;
+pub const CONFIG_VERSION: u32 = 5;
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
@@ -177,6 +179,7 @@ impl Default for Config {
             primary_lang: "ko".into(),
             secondary_lang: "en".into(),
             chunk_chars: 2000,
+            chunk_context_chars: 500,
             double_copy: true,
             double_copy_ms: 500,
             timeout_secs: 90,
@@ -233,6 +236,7 @@ impl Config {
             }
         }
         // 판 4: 클립보드 번역 단축키(hotkey) 항목을 없앴다. 읽을 때 무시되고 다시 쓸 때 빠진다. 긴 글 나누기(chunk_chars)를 더했다.
+        // 판 5: 조각 사이 문맥(chunk_context_chars)을 더했다. 없으면 기본값 500으로 채워진다.
         self.config_version = CONFIG_VERSION;
     }
 

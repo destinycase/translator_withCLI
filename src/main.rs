@@ -21,6 +21,9 @@ fn main() -> eframe::Result<()> {
         if let Some(n) = std::env::var("TRANSLATOR_CHUNK").ok().and_then(|v| v.parse().ok()) {
             cfg.chunk_chars = n;
         }
+        if let Some(n) = std::env::var("TRANSLATOR_CONTEXT").ok().and_then(|v| v.parse().ok()) {
+            cfg.chunk_context_chars = n;
+        }
         let det = lang::Detector::new();
         let d = det.detect(&text);
         let src = d.as_ref().filter(|d| d.confidence >= lang::SURE).map(|d| d.code);
@@ -32,10 +35,11 @@ fn main() -> eframe::Result<()> {
             target_english: en(&tgt),
             fallback_english: en(if tgt == cfg.primary_lang { &cfg.secondary_lang } else { &cfg.primary_lang }),
             part: None,
+            context: None,
         };
         let r = cfg.runner().unwrap();
         eprintln!("[{} {} {}] {:?} -> {}", r.name, r.model, r.effort, src, tgt);
-        match runner::translate_long(r, &req, cfg.chunk_chars, std::time::Duration::from_secs(cfg.timeout_secs), &runner::Cancel::default(), |d, n, _| eprintln!("  조각 {d}/{n} 끝남")) {
+        match runner::translate_long(r, &req, cfg.chunk_chars, cfg.chunk_context_chars, std::time::Duration::from_secs(cfg.timeout_secs), &runner::Cancel::default(), |d, n, _| eprintln!("  조각 {d}/{n} 끝남")) {
             Ok(t) => println!("{t}"),
             Err(e) => eprintln!("오류: {e:#}"),
         }
