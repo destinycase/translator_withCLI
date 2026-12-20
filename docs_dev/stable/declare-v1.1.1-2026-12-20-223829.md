@@ -15,3 +15,7 @@
 | `dist/CLI_Translator_v1.0.2.zip` | 24035929 | `582C33B41EECF9FF67168BD69103D5BD728CF34A635FB2A8A036D67BF511F653` |
 
 v1.0.2는 GitHub 릴리스에도 올라가 있다(로컬 파일을 지워도 릴리스는 남는다).
+
+## 정리 결과
+
+- 2026-12-21 사용자 확인 뒤 `dist/CLI_Translator_v1.0.2.zip`을 지웠다. GitHub 릴리스 v1.0.2의 묶음은 남아 있다.
