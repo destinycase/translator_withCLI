@@ -7,6 +7,7 @@ mod doc;
 mod history;
 mod hotkey;
 mod lang;
+mod picture;
 mod runner;
 mod session;
 mod single;
@@ -99,6 +100,42 @@ fn main() -> eframe::Result<()> {
         }
         eprintln!("  {:.1}초", started.elapsed().as_secs_f32());
         session::shutdown();
+        return Ok(());
+    }
+
+    // 시험용: cli-translator --image <그림> [x,y,w,h]  → 이미지 번역 (설정의 CLI, 주 언어로)
+    if args.get(1).map(String::as_str) == Some("--image") {
+        let mut cfg = config::Config::load();
+        if let Ok(id) = std::env::var("TRANSLATOR_RUNNER") {
+            cfg.active_runner = id;
+        }
+        let started = std::time::Instant::now();
+        let r = (|| -> anyhow::Result<(String, String)> {
+            let pic = picture::Picture::load(std::path::Path::new(args.get(2).map(String::as_str).unwrap_or("")))?;
+            let rect = args.get(3).and_then(|s| {
+                let v: Vec<u32> = s.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+                (v.len() == 4).then(|| (v[0], v[1], v[2], v[3]))
+            });
+            let png = pic.crop_png(rect, 2000)?;
+            let runner = cfg.runner().cloned().ok_or_else(|| anyhow::anyhow!("CLI 없음"))?;
+            let en = |c: &str| lang::by_code(c).map(|l| l.english.to_string()).unwrap_or_default();
+            eprintln!("[{} {}] 그림 {}x{}, 영역 {:?}", runner.name, runner.model, pic.width, pic.height, rect);
+            let req = runner::Request {
+                text: String::new(),
+                source_english: None,
+                target_english: en(&cfg.primary_lang),
+                fallback_english: en(&cfg.secondary_lang),
+                part: None,
+                context: None,
+                segmented: false,
+            };
+            runner::translate_image(&runner, &req, &png, std::time::Duration::from_secs(cfg.timeout_secs.max(5)), &runner::Cancel::default())
+        })();
+        match r {
+            Ok((o, t)) => println!("{o}\n---\n{t}"),
+            Err(e) => eprintln!("오류: {e:#}"),
+        }
+        eprintln!("  {:.1}초", started.elapsed().as_secs_f32());
         return Ok(());
     }
 

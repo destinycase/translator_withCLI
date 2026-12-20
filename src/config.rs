@@ -30,6 +30,10 @@ pub struct Runner {
     pub note: String,
     /// 한 번 띄워 두고 번역마다 한 줄(stream-json)씩 보낼 명령. 비어 있으면 번역마다 `cmd`를 새로 실행한다.
     pub session_cmd: Vec<String>,
+    /// 이미지 번역 명령. 비어 있으면 이 CLI로는 이미지를 번역하지 않는다. `{image}`는 이미지 파일 경로
+    pub image_cmd: Vec<String>,
+    /// 이미지를 넘기는 방법: "arg"(`{image}` 파일 경로를 명령에) 또는 "stream_json"(표준 입력에 base64로, Claude)
+    pub image_input: String,
 }
 
 impl Default for Runner {
@@ -52,6 +56,8 @@ impl Default for Runner {
             env: BTreeMap::new(),
             note: String::new(),
             session_cmd: vec![],
+            image_cmd: vec![],
+            image_input: String::new(),
         }
     }
 }
@@ -118,7 +124,7 @@ pub struct Config {
 static SAVE_BLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LOAD_WARNING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-pub const CONFIG_VERSION: u32 = 7;
+pub const CONFIG_VERSION: u32 = 8;
 
 /// Antigravity가 번역 중에 명령 실행·파일 읽고 쓰기·MCP·웹 도구를 쓰지 못하게 하는 이번 실행만의 설정.
 /// (`--mode plan`, `--sandbox`로는 막히지 않았다. 사용자의 agy 설정 파일에는 저장되지 않는다.)
@@ -130,6 +136,22 @@ fn agy_cmd_v6() -> Vec<String> {
 }
 fn agy_session_v6() -> Vec<String> {
     s(&["agy", "{model_args}", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "-p="])
+}
+
+/// Claude 이미지 번역: 도구를 끈 채, 이미지를 표준 입력(stream-json)에 base64로 넣는다
+fn claude_image_cmd() -> Vec<String> {
+    s(&[
+        "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--tools", "",
+        "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "{model_args}", "{effort_args}",
+    ])
+}
+
+/// Codex 이미지 번역: 읽기 전용으로, 이미지 파일을 -i로 붙인다
+fn codex_image_cmd() -> Vec<String> {
+    s(&[
+        "codex", "exec", "{model_args}", "{effort_args}", "--skip-git-repo-check", "--ephemeral", "-s", "read-only",
+        "--color", "never", "-i", "{image}", "-o", "{last}", "-",
+    ])
 }
 
 fn s(v: &[&str]) -> Vec<String> {
@@ -156,6 +178,8 @@ impl Default for Config {
             efforts: five.clone(),
             env: BTreeMap::from([("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into())]),
             note: "도구를 모두 끄고(--tools \"\") 글만 받는다.".into(),
+            image_cmd: claude_image_cmd(),
+            image_input: "stream_json".into(),
             ..Default::default()
         };
         let codex = Runner {
@@ -172,6 +196,8 @@ impl Default for Config {
             models: s(&["gpt-5.6-terra", "gpt-5.6-luna"]),
             models_cmd: s(&["codex", "debug", "models"]),
             models_format: "codex_json".into(),
+            image_cmd: codex_image_cmd(),
+            image_input: "arg".into(),
             effort: "low".into(),
             effort_args: s(&["-c", "model_reasoning_effort=\"{effort}\""]),
             efforts: five.clone(),
@@ -341,6 +367,18 @@ impl Config {
                 }
             }
         }
+        // 판 8: 이미지 번역 명령을 더했다. 비어 있는 기본 CLI(claude, codex)에만 채운다
+        if self.config_version < 8 {
+            let d = Config::default();
+            for r in self.runners.iter_mut() {
+                if let Some(dr) = d.runners.iter().find(|x| x.id == r.id) {
+                    if r.image_cmd.is_empty() && !dr.image_cmd.is_empty() {
+                        r.image_cmd = dr.image_cmd.clone();
+                        r.image_input = dr.image_input.clone();
+                    }
+                }
+            }
+        }
         self.config_version = CONFIG_VERSION;
     }
 
@@ -461,6 +499,22 @@ mod tests {
         c.runners[0].model = "claude-opus-5-5".into();
         c.migrate();
         assert_eq!(c.runners[0].model, "claude-opus-5-5");
+    }
+
+    #[test]
+    fn migrate_v8_fills_image_cmd_only_when_empty() {
+        let mut c = Config::default();
+        c.config_version = 7;
+        for r in c.runners.iter_mut() {
+            r.image_cmd.clear();
+            r.image_input.clear();
+        }
+        c.runners[1].image_cmd = vec!["mine".into()];
+        c.migrate();
+        assert_eq!(c.runners[0].image_cmd, claude_image_cmd());
+        assert_eq!(c.runners[0].image_input, "stream_json");
+        assert_eq!(c.runners[1].image_cmd, vec!["mine".to_string()]);
+        assert!(c.runners[2].image_cmd.is_empty());
     }
 
     #[test]

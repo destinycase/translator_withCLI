@@ -19,6 +19,35 @@ enum Msg {
     Done(anyhow::Result<String>, Duration),
 }
 
+/// 위쪽 탭
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+enum Tab {
+    Text,
+    File,
+    Image,
+}
+
+/// 이미지 번역 스레드가 화면에 보내는 소식: (결과, 걸린 시간, 원문을 고쳐 다시 번역한 것인지)
+type ImgMsg = (anyhow::Result<(String, String)>, Duration, bool);
+
+/// 이미지 번역 탭의 상태
+#[derive(Default)]
+struct ImgTr {
+    pic: Option<Arc<crate::picture::Picture>>,
+    texture: Option<egui::TextureHandle>,
+    /// 고른 영역 (그림 픽셀: x, y, w, h)
+    sel: Option<(u32, u32, u32, u32)>,
+    /// 끌기 시작한 곳 (그림 픽셀)
+    drag_from: Option<egui::Pos2>,
+    busy: bool,
+    started: Option<Instant>,
+    message: String,
+    error: bool,
+    original: String,
+    translated: String,
+    generation: u64,
+}
+
 /// 파일 번역 스레드가 화면에 보내는 소식
 enum FileMsg {
     /// 파일을 읽음 (문서, 알아낸 언어)
@@ -30,7 +59,6 @@ enum FileMsg {
 /// 파일 번역 창의 상태
 #[derive(Default)]
 struct FileTr {
-    open: bool,
     path: Option<std::path::PathBuf>,
     loading: bool,
     doc: Option<Arc<crate::doc::Doc>>,
@@ -97,6 +125,11 @@ pub struct App {
     last_prewarm: Instant,
     /// 마지막으로 본 창 위치·크기. 바뀌면 자동 저장이 돌도록 한 번 더 그린다
     last_rect: Option<egui::Rect>,
+    tab: Tab,
+    img: ImgTr,
+    img_cancel: Cancel,
+    img_tx: Sender<(u64, ImgMsg)>,
+    img_rx: Receiver<(u64, ImgMsg)>,
     file: FileTr,
     file_cancel: Cancel,
     file_tx: Sender<(u64, FileMsg)>,
@@ -135,6 +168,7 @@ impl App {
         let (trig_tx, trig_rx) = channel();
         let (models_tx, models_rx) = channel();
         let (file_tx, file_rx) = channel();
+        let (img_tx, img_rx) = channel();
 
         let ctx = cc.egui_ctx.clone();
         crate::single::listen(move || ctx.request_repaint());
@@ -187,6 +221,11 @@ impl App {
             launched: Instant::now(),
             start_hidden: std::env::args().any(|a| a == crate::autostart::HIDDEN_ARG) && tray.is_ok(),
             autostart: crate::autostart::is_enabled(),
+            tab: cc.storage.and_then(|s| eframe::get_value(s, "tab")).unwrap_or(Tab::Text),
+            img: ImgTr::default(),
+            img_cancel: Cancel::default(),
+            img_tx,
+            img_rx,
             file: FileTr::default(),
             file_cancel: Cancel::default(),
             file_tx,
@@ -305,6 +344,7 @@ impl App {
     }
 
     fn from_clipboard(&mut self, ctx: &egui::Context) {
+        self.tab = Tab::Text;
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -517,9 +557,6 @@ impl App {
                 }
                 if ui.button("기록").on_hover_text("번역 기록").clicked() {
                     self.history_open = !self.history_open;
-                }
-                if ui.button("📄 파일").on_hover_text("Word·PowerPoint·PDF 파일 번역 (창에 파일을 끌어 놓아도 됩니다)").clicked() {
-                    self.file.open = !self.file.open;
                 }
             });
         });
@@ -765,7 +802,7 @@ impl App {
             return;
         }
         let gen = self.file.generation + 1;
-        self.file = FileTr { open: true, generation: gen, path: Some(path.clone()), ..Default::default() };
+        self.file = FileTr { generation: gen, path: Some(path.clone()), ..Default::default() };
         if crate::doc::Kind::of(&path).is_none() {
             self.file.message = "지원하는 파일은 Word(.docx), PowerPoint(.pptx), PDF입니다".into();
             self.file.error = true;
@@ -868,6 +905,7 @@ impl App {
             timeout: Duration::from_secs(self.cfg.timeout_secs.max(5)),
         };
         self.file_cancel.kill();
+        self.img_cancel.kill();
         self.file_cancel = Cancel::default();
         let cancel = self.file_cancel.clone();
         self.file.busy = true;
@@ -893,11 +931,15 @@ impl App {
         });
     }
 
-    fn file_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.file.open;
+    fn file_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut pick: Option<std::path::PathBuf> = None;
         let mut start = false;
-        egui::Window::new("파일 번역").open(&mut open).resizable(false).min_width(520.0).max_width(520.0).show(ctx, |ui| {
+        ui.add_space(8.0);
+        ui.heading("파일 번역");
+        ui.weak("Word(.docx)·PowerPoint(.pptx)·PDF 파일을 통째로 번역해 새 파일로 저장합니다. 파일을 창에 끌어 놓아도 됩니다.");
+        ui.add_space(8.0);
+        ui.scope(|ui| {
+        ui.set_max_width(640.0);
             ui.horizontal(|ui| {
                 if ui.add_enabled(!self.file.busy, egui::Button::new("파일 고르기…")).clicked() {
                     pick = rfd::FileDialog::new().set_title("번역할 파일").add_filter("문서 (docx, pptx, pdf)", &["docx", "pptx", "pdf"]).pick_file();
@@ -985,7 +1027,6 @@ impl App {
                 ui.weak(&self.file.message);
             }
         });
-        self.file.open = open;
         if let Some(p) = pick {
             self.file_pick(ctx, p);
         }
@@ -1049,23 +1090,47 @@ impl eframe::App for App {
         }
         self.poll(ctx);
         self.poll_file();
-        // 창에 끌어 놓은 파일은 파일 번역으로
+        self.poll_img();
+        // 창에 끌어 놓은 파일: 그림은 이미지 번역, 문서는 파일 번역으로
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if let Some(p) = dropped.into_iter().next() {
-            self.file.open = true;
-            self.file_pick(ctx, p);
+            if crate::picture::is_image(&p) {
+                self.tab = Tab::Image;
+                self.img_load_file(ctx, &p);
+            } else {
+                self.tab = Tab::File;
+                self.file_pick(ctx, p);
+            }
+        }
+        // 이미지 탭: 글 칸에 있지 않을 때 Ctrl+V는 클립보드의 그림 붙여넣기
+        if self.tab == Tab::Image && !ctx.wants_keyboard_input() {
+            let paste = ctx.input(|i| {
+                i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)) || matches!(e, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if modifiers.command))
+            });
+            if paste {
+                self.img_paste(ctx);
+            }
         }
 
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {
+        if self.tab == Tab::Text && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {
             self.start_translate(ctx, true);
         }
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                for (t, label) in [(Tab::Text, "글 번역"), (Tab::File, "파일 번역"), (Tab::Image, "이미지 번역")] {
+                    if ui.selectable_label(self.tab == t, egui::RichText::new(label).strong()).clicked() {
+                        self.tab = t;
+                    }
+                }
+            });
+            ui.add_space(2.0);
             self.top_bar(ui, ctx);
             ui.add_space(4.0);
         });
 
+        if self.tab == Tab::Text {
         egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if self.busy {
@@ -1089,10 +1154,48 @@ impl eframe::App for App {
             });
         });
 
+        }
+
         if self.history_open {
             self.history_panel(ctx);
         }
 
+        match self.tab {
+            Tab::File => {
+                egui::CentralPanel::default().show(ctx, |ui| self.file_tab(ui, ctx));
+            }
+            Tab::Image => {
+                egui::CentralPanel::default().show(ctx, |ui| self.image_tab(ui, ctx));
+            }
+            Tab::Text => self.text_tab(ctx),
+        }
+
+        if self.settings_open {
+            self.settings_window(ctx);
+        }
+    }
+
+    /// 트레이에서 끝낼 때는 창이 숨어 있어 끝날 때 저장이 안 될 수 있으므로 자주 저장한다(작은 파일)
+    fn auto_save_interval(&self) -> Duration {
+        Duration::from_secs(5)
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, "history_open", &self.history_open);
+        eframe::set_value(storage, "tab", &self.tab);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::tray::EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.cancel.kill();
+        self.file_cancel.kill();
+        crate::session::shutdown();
+        self.cfg.save();
+    }
+}
+
+impl App {
+    fn text_tab(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
             let h = ui.available_height() - 34.0;
             ui.columns(2, |cols| {
@@ -1154,28 +1257,282 @@ impl eframe::App for App {
             });
         });
 
-        if self.settings_open {
-            self.settings_window(ctx);
+    }
+}
+
+// ---------- 이미지 번역 탭 ----------
+impl App {
+    fn img_set(&mut self, ctx: &egui::Context, pic: crate::picture::Picture, name: String) {
+        if self.img.busy {
+            self.img_cancel.kill();
         }
-        if self.file.open {
-            self.file_window(ctx);
+        let ci = egui::ColorImage::from_rgba_unmultiplied([pic.width as usize, pic.height as usize], &pic.rgba);
+        let texture = ctx.load_texture("img-tab", ci, egui::TextureOptions::LINEAR);
+        let gen = self.img.generation + 1;
+        self.img = ImgTr {
+            message: format!("{} · {}×{} · 번역할 곳을 끌어서 고르세요(고르지 않으면 그림 전체)", name, pic.width, pic.height),
+            pic: Some(Arc::new(pic)),
+            texture: Some(texture),
+            generation: gen,
+            ..Default::default()
+        };
+    }
+
+    fn img_load_file(&mut self, ctx: &egui::Context, path: &std::path::Path) {
+        match crate::picture::Picture::load(path) {
+            Ok(p) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                self.img_set(ctx, p, name);
+            }
+            Err(e) => {
+                self.img.message = format!("{e:#}");
+                self.img.error = true;
+            }
         }
     }
 
-    /// 트레이에서 끝낼 때는 창이 숨어 있어 끝날 때 저장이 안 될 수 있으므로 자주 저장한다(작은 파일)
-    fn auto_save_interval(&self) -> Duration {
-        Duration::from_secs(5)
+    fn img_paste(&mut self, ctx: &egui::Context) {
+        match crate::picture::Picture::from_clipboard() {
+            Some(p) => self.img_set(ctx, p, "붙여 넣은 그림".into()),
+            None => {
+                self.img.message = "클립보드에 그림이 없습니다".into();
+                self.img.error = true;
+            }
+        }
     }
 
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, "history_open", &self.history_open);
+    /// 이미지 번역의 대상 언어: 위쪽 줄에서 정했으면 그 언어, 자동이면 주 언어(이미 주 언어면 보조 언어)
+    fn img_request(&self) -> Request {
+        let english = |c: &str| lang::by_code(c).map(|l| l.english.to_string()).unwrap_or_else(|| c.to_string());
+        let (target, fallback) = if self.target == "auto" {
+            (self.cfg.primary_lang.clone(), self.cfg.secondary_lang.clone())
+        } else {
+            let fb = if self.target == self.cfg.primary_lang { &self.cfg.secondary_lang } else { &self.cfg.primary_lang };
+            (self.target.clone(), fb.clone())
+        };
+        Request {
+            text: String::new(),
+            source_english: (self.source != "auto").then(|| english(&self.source)),
+            target_english: english(&target),
+            fallback_english: english(&fallback),
+            part: None,
+            context: None,
+            segmented: false,
+        }
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        crate::tray::EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
-        self.cancel.kill();
-        self.file_cancel.kill();
-        crate::session::shutdown();
-        self.cfg.save();
+    /// 고른 영역(없으면 전체)을 CLI에 보내 읽고 번역한다
+    fn img_start(&mut self, ctx: &egui::Context) {
+        let Some(pic) = self.img.pic.clone() else { return };
+        let Some(runner) = self.cfg.runner().cloned() else { return };
+        if runner.image_cmd.is_empty() {
+            self.img.message = format!("{}(으)로는 이미지를 번역할 수 없습니다. 위쪽 줄에서 Claude나 Codex를 고르세요", runner.name);
+            self.img.error = true;
+            return;
+        }
+        let req = self.img_request();
+        let sel = self.img.sel;
+        self.img_cancel.kill();
+        self.img_cancel = Cancel::default();
+        let cancel = self.img_cancel.clone();
+        self.img.generation += 1;
+        let gen = self.img.generation;
+        self.img.busy = true;
+        self.img.error = false;
+        self.img.started = Some(Instant::now());
+        self.img.message = format!("{} 이미지 읽고 번역하는 중… ({})", runner.name, if sel.is_some() { "고른 영역" } else { "그림 전체" });
+        let timeout = Duration::from_secs(self.cfg.timeout_secs.max(5));
+        let tx = self.img_tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            let r = pic.crop_png(sel, 2000).and_then(|png| runner::translate_image(&runner, &req, &png, timeout, &cancel));
+            let _ = tx.send((gen, (r, t.elapsed(), false)));
+            ctx.request_repaint();
+        });
+    }
+
+    /// 읽은 원문을 고친 뒤 글로 다시 번역한다
+    fn img_retranslate(&mut self, ctx: &egui::Context) {
+        let text = self.img.original.trim().to_string();
+        let Some(runner) = self.cfg.runner().cloned() else { return };
+        if text.is_empty() {
+            return;
+        }
+        let mut req = self.img_request();
+        req.text = text;
+        self.img_cancel.kill();
+        self.img_cancel = Cancel::default();
+        let cancel = self.img_cancel.clone();
+        self.img.generation += 1;
+        let gen = self.img.generation;
+        self.img.busy = true;
+        self.img.error = false;
+        self.img.started = Some(Instant::now());
+        self.img.message = format!("{} 원문을 다시 번역하는 중…", runner.name);
+        let timeout = Duration::from_secs(self.cfg.timeout_secs.max(5));
+        let tx = self.img_tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            let r = runner::translate(&runner, &req, timeout, &cancel).map(|tr| (String::new(), tr));
+            let _ = tx.send((gen, (r, t.elapsed(), true)));
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_img(&mut self) {
+        while let Ok((g, (r, took, retranslate))) = self.img_rx.try_recv() {
+            if g != self.img.generation {
+                continue;
+            }
+            self.img.busy = false;
+            match r {
+                Ok((o, t)) => {
+                    if !retranslate {
+                        self.img.original = o;
+                    }
+                    self.img.translated = t;
+                    self.img.error = false;
+                    self.img.message = format!("완료 · {:.1}초", took.as_secs_f32());
+                }
+                Err(e) => {
+                    self.img.message = format!("{e:#}");
+                    self.img.error = true;
+                }
+            }
+        }
+    }
+
+    fn image_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let can_image = self.cfg.runner().is_some_and(|r| !r.image_cmd.is_empty());
+        ui.horizontal(|ui| {
+            if ui.button("그림 고르기…").clicked() {
+                if let Some(p) = rfd::FileDialog::new().set_title("번역할 그림").add_filter("그림", crate::picture::EXTS).pick_file() {
+                    self.img_load_file(ctx, &p);
+                }
+            }
+            if ui.button("붙여넣기").on_hover_text("클립보드의 그림 (Ctrl+V)").clicked() {
+                self.img_paste(ctx);
+            }
+            let has = self.img.pic.is_some();
+            if ui.add_enabled(has && self.img.sel.is_some(), egui::Button::new("영역 지우기")).clicked() {
+                self.img.sel = None;
+            }
+            let label = if self.img.sel.is_some() { "고른 영역 번역" } else { "그림 전체 번역" };
+            if ui.add_enabled(has && !self.img.busy && can_image, egui::Button::new(label)).clicked() {
+                self.img_start(ctx);
+            }
+            if self.img.busy {
+                if ui.button("중지").clicked() {
+                    self.img_cancel.kill();
+                    self.img.busy = false;
+                    self.img.generation += 1;
+                    self.img.message = "중지함".into();
+                }
+                ui.spinner();
+                ui.label(format!("{:.1}초", self.img.started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0)));
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        });
+        if !can_image {
+            let name = self.cfg.runner().map(|r| r.name.clone()).unwrap_or_default();
+            ui.colored_label(ui.visuals().error_fg_color, format!("{name}(으)로는 이미지를 번역할 수 없습니다. 위쪽 줄에서 Claude나 Codex를 고르세요."));
+        } else if !self.img.message.is_empty() {
+            if self.img.error {
+                ui.colored_label(ui.visuals().error_fg_color, self.img.message.lines().next().unwrap_or("")).on_hover_text(&self.img.message);
+            } else {
+                ui.weak(&self.img.message);
+            }
+        }
+        ui.separator();
+        let h = ui.available_height();
+        ui.columns(2, |cols| {
+            // 그림과 영역 고르기
+            let ui = &mut cols[0];
+            match (&self.img.texture, &self.img.pic) {
+                (Some(tex), Some(pic)) => {
+                    let avail = egui::vec2(ui.available_width(), h - 8.0);
+                    let (iw, ih) = (pic.width as f32, pic.height as f32);
+                    let scale = (avail.x / iw).min(avail.y / ih).min(1.0);
+                    let size = egui::vec2(iw * scale, ih * scale);
+                    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::drag());
+                    ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                    // 화면 좌표 ↔ 그림 픽셀
+                    let to_img = |p: egui::Pos2| egui::pos2(((p.x - rect.min.x) / scale).clamp(0.0, iw), ((p.y - rect.min.y) / scale).clamp(0.0, ih));
+                    let to_scr = |p: egui::Pos2| egui::pos2(rect.min.x + p.x * scale, rect.min.y + p.y * scale);
+                    if !self.img.busy {
+                        if resp.drag_started() {
+                            self.img.drag_from = resp.interact_pointer_pos().map(to_img);
+                        }
+                        if let (Some(a), Some(p)) = (self.img.drag_from, resp.interact_pointer_pos()) {
+                            if resp.dragged() || resp.drag_stopped() {
+                                let b = to_img(p);
+                                let r = egui::Rect::from_two_pos(a, b);
+                                self.img.sel = (r.width() >= 4.0 && r.height() >= 4.0)
+                                    .then(|| (r.min.x as u32, r.min.y as u32, r.width().round() as u32, r.height().round() as u32));
+                            }
+                        }
+                        if resp.drag_stopped() {
+                            self.img.drag_from = None;
+                            // 영역을 다 고르면 바로 번역
+                            if self.img.sel.is_some() && can_image {
+                                self.img_start(ctx);
+                            }
+                        }
+                    }
+                    if let Some((x, y, w, hh)) = self.img.sel {
+                        let r = egui::Rect::from_min_max(to_scr(egui::pos2(x as f32, y as f32)), to_scr(egui::pos2((x + w) as f32, (y + hh) as f32)));
+                        // 고른 곳 밖은 어둡게
+                        let dim = egui::Color32::from_black_alpha(90);
+                        let p = ui.painter();
+                        p.rect_filled(egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, r.min.y)), 0.0, dim);
+                        p.rect_filled(egui::Rect::from_min_max(egui::pos2(rect.min.x, r.max.y), rect.max), 0.0, dim);
+                        p.rect_filled(egui::Rect::from_min_max(egui::pos2(rect.min.x, r.min.y), egui::pos2(r.min.x, r.max.y)), 0.0, dim);
+                        p.rect_filled(egui::Rect::from_min_max(egui::pos2(r.max.x, r.min.y), egui::pos2(rect.max.x, r.max.y)), 0.0, dim);
+                        p.rect_stroke(r, 0.0, egui::Stroke::new(2.0, egui::Color32::from_rgb(0, 170, 120)), egui::StrokeKind::Outside);
+                    }
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                    }
+                }
+                _ => {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h - 8.0), egui::Sense::hover());
+                    ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(1.0, ui.visuals().weak_text_color()), egui::StrokeKind::Inside);
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "그림을 고르거나, 끌어 놓거나, Ctrl+V로 붙여 넣으세요\n(png, jpg, bmp, gif, webp)",
+                        egui::FontId::proportional(15.0),
+                        ui.visuals().weak_text_color(),
+                    );
+                }
+            }
+
+            // 읽은 원문과 번역
+            let ui = &mut cols[1];
+            let half = (h - 80.0) / 2.0;
+            ui.label("읽은 원문 (고친 뒤 다시 번역할 수 있습니다)");
+            egui::ScrollArea::vertical().id_salt("img-orig").max_height(half).show(ui, |ui| {
+                ui.add_sized([ui.available_width(), half], egui::TextEdit::multiline(&mut self.img.original).desired_width(f32::INFINITY));
+            });
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.img.original.is_empty(), egui::Button::new("원문 복사")).clicked() {
+                    ui.ctx().copy_text(self.img.original.clone());
+                }
+                if ui.add_enabled(!self.img.original.trim().is_empty() && !self.img.busy, egui::Button::new("원문으로 다시 번역")).clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.img_retranslate(&ctx);
+                }
+            });
+            ui.label("번역");
+            egui::ScrollArea::vertical().id_salt("img-tr").max_height(half).show(ui, |ui| {
+                let mut t = self.img.translated.as_str();
+                ui.add_sized([ui.available_width(), half], egui::TextEdit::multiline(&mut t).desired_width(f32::INFINITY));
+            });
+            if ui.add_enabled(!self.img.translated.is_empty(), egui::Button::new("번역 복사")).clicked() {
+                ui.ctx().copy_text(self.img.translated.clone());
+            }
+        });
     }
 }

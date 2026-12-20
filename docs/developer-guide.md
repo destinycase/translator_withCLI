@@ -134,6 +134,14 @@ CLI 설정에 `session_cmd`가 있으면(기본은 Antigravity만) 그 명령을
 - 끝낼 때 `session::shutdown()`. 갑자기 끝나도 남지 않게 Windows 작업 묶음(Job, 닫히면 안의 프로세스를 끝냄)에 넣습니다.
 - 설정 판 6에서 예전 기본 agy 명령을 그대로 쓰던 경우에만 `session_cmd`를 채웁니다. 비우면 예전 방식으로 돌아갑니다.
 
+### 이미지 번역 (`src/picture.rs`, `runner::translate_image`)
+
+- 그림을 RGBA로 읽고(`image` 크레이트, 클립보드는 `arboard`), 고른 영역을 잘라 긴 변 2000px 이하 PNG로 만든다.
+- 설정 `runners[].image_cmd`(판 8에서 추가)로 CLI를 부른다. `image_input`이 `stream_json`이면 표준 입력에 base64 그림을 넣고(Claude, `--tools ""` 그대로), `arg`면 임시 PNG 경로를 `{image}`에 넣는다(Codex `-i`, `-s read-only`). 임시 파일은 끝나면 지운다.
+- 답은 "원문 / `---` / 번역"으로 받아 나눈다(`split_image_answer`).
+- Antigravity는 비워 둔다: stream-json이 글만 받고, 파일 읽기를 폴더 하나로만 허용하는 규칙(allow)은 다른 파일 읽기를 막지 못했다(시험 확인). 모두 막으면 그림도 못 읽는다.
+- 시험용: `cli-translator --image <그림> [x,y,w,h]`.
+
 ### 파일 번역 (`src/doc.rs`)
 
 - 읽기: docx는 `word/document.xml`, 머리글·바닥글, 각주·미주, pptx는 슬라이드(번호 순)와 슬라이드 노트의 XML에서 문단(`w:p`/`a:p`)마다 글 조각(`w:t`/`a:t`)을 찾아 이어 붙인 것을 한 문단으로 봅니다. 글자가 없는(숫자·기호뿐) 문단은 번역하지 않습니다. 글상자처럼 문단 안의 문단은 따로 셉니다.
