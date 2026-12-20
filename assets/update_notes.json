@@ -2,8 +2,8 @@
   "about": "Update notes, one per stable version (x.y means what changed on the way to x.y.1, since the stable version before it), newest first. Patches after a stable version add their points to the NEXT stable line's note; declaring that stable version finalizes it. Write what the user sees and does differently, not how it was built.",
   "notes": [
     {
-      "version": "0.1",
-      "title": "0.1 (첫 안정 버전)",
+      "version": "1.0",
+      "title": "1.0 (첫 안정 버전)",
       "sections": [
         {
           "head": "번역",
