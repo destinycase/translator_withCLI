@@ -84,8 +84,6 @@ pub struct Config {
     pub primary_lang: String,
     /// 보조 언어: 주 언어로 된 글은 이 언어로 번역
     pub secondary_lang: String,
-    /// 클립보드 번역 단축키 (global-hotkey 형식, 예: "control+alt+KeyT")
-    pub hotkey: String,
     /// Ctrl+C 두 번으로 클립보드 번역
     pub double_copy: bool,
     pub double_copy_ms: u64,
@@ -96,9 +94,11 @@ pub struct Config {
     pub close_to_tray: bool,
     /// 남길 번역 기록 수. 0이면 남기지 않음
     pub history_max: usize,
+    /// 원문이 이 글자 수보다 길면 나눠서 번역. 0이면 나누지 않음
+    pub chunk_chars: usize,
 }
 
-pub const CONFIG_VERSION: u32 = 3;
+pub const CONFIG_VERSION: u32 = 4;
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
@@ -176,7 +176,7 @@ impl Default for Config {
             active_runner: "claude".into(),
             primary_lang: "ko".into(),
             secondary_lang: "en".into(),
-            hotkey: "control+alt+KeyT".into(),
+            chunk_chars: 2000,
             double_copy: true,
             double_copy_ms: 500,
             timeout_secs: 90,
@@ -232,6 +232,7 @@ impl Config {
                 }
             }
         }
+        // 판 4: 클립보드 번역 단축키(hotkey) 항목을 없앴다. 읽을 때 무시되고 다시 쓸 때 빠진다. 긴 글 나누기(chunk_chars)를 더했다.
         self.config_version = CONFIG_VERSION;
     }
 

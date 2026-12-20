@@ -6,14 +6,18 @@ use crate::hotkey::{DoubleCopy, Trigger};
 use crate::lang::{self, Detector, LANGS};
 use crate::runner::{self, Cancel, Request};
 use eframe::egui;
-use global_hotkey::hotkey::HotKey;
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::collections::BTreeMap;
-use std::str::FromStr;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// 번역 스레드가 화면에 보내는 소식
+enum Msg {
+    /// 긴 글: 조각 하나가 끝남 (끝난 수, 모두, 지금까지의 번역)
+    Progress(usize, usize, String),
+    Done(anyhow::Result<String>, Duration),
+}
 
 type ModelsResult = (String, anyhow::Result<(Vec<String>, BTreeMap<String, Vec<String>>)>);
 
@@ -31,15 +35,14 @@ pub struct App {
     busy: bool,
     started: Instant,
     generation: u64,
-    result_tx: Sender<(u64, anyhow::Result<String>, Duration)>,
-    result_rx: Receiver<(u64, anyhow::Result<String>, Duration)>,
+    result_tx: Sender<(u64, Msg)>,
+    result_rx: Receiver<(u64, Msg)>,
+    /// 긴 글을 나눠 번역 중일 때 (끝난 수, 모두)
+    parts: Option<(usize, usize)>,
     last_edit: Option<Instant>,
     last_key: String,
     cancel: Cancel,
     trig_rx: Receiver<Trigger>,
-    hk_manager: Option<GlobalHotKeyManager>,
-    hk_current: Option<HotKey>,
-    hk_text: String,
     double_copy: DoubleCopy,
     settings_open: bool,
     models_tx: Sender<ModelsResult>,
@@ -87,18 +90,6 @@ impl App {
         let (trig_tx, trig_rx) = channel();
         let (models_tx, models_rx) = channel();
 
-        // 전역 단축키: 눌리면 신호를 보내고 화면을 깨운다
-        {
-            let tx = trig_tx.clone();
-            let ctx = cc.egui_ctx.clone();
-            GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
-                if e.state == HotKeyState::Pressed {
-                    crate::window::show();
-                    let _ = tx.send(Trigger::Clipboard);
-                    ctx.request_repaint();
-                }
-            }));
-        }
         let ctx = cc.egui_ctx.clone();
         let tray = crate::tray::create(trig_tx.clone(), move || ctx.request_repaint());
         let ctx = cc.egui_ctx.clone();
@@ -108,7 +99,6 @@ impl App {
         history.trim(cfg.history_max.max(1));
 
         let mut app = Self {
-            hk_text: cfg.hotkey.clone(),
             cfg,
             detector: Arc::new(Detector::new()),
             source: "auto".into(),
@@ -123,12 +113,11 @@ impl App {
             generation: 0,
             result_tx,
             result_rx,
+            parts: None,
             last_edit: None,
             last_key: String::new(),
             cancel: Cancel::default(),
             trig_rx,
-            hk_manager: GlobalHotKeyManager::new().ok(),
-            hk_current: None,
             double_copy,
             settings_open: false,
             models_tx,
@@ -146,25 +135,7 @@ impl App {
         if let Some(e) = tray_err {
             app.set_error(&e);
         }
-        app.apply_hotkey();
         app
-    }
-
-    fn apply_hotkey(&mut self) {
-        let Some(m) = &self.hk_manager else {
-            self.set_error("전역 단축키를 쓸 수 없습니다");
-            return;
-        };
-        if let Some(old) = self.hk_current.take() {
-            let _ = m.unregister(old);
-        }
-        match HotKey::from_str(&self.cfg.hotkey) {
-            Ok(hk) => match m.register(hk) {
-                Ok(()) => self.hk_current = Some(hk),
-                Err(e) => self.set_error(&format!("단축키 '{}' 등록 실패: {e} (다른 프로그램이 쓰는 중일 수 있음)", self.cfg.hotkey)),
-            },
-            Err(e) => self.set_error(&format!("단축키 형식 오류 '{}': {e}", self.cfg.hotkey)),
-        }
     }
 
     fn set_error(&mut self, msg: &str) {
@@ -226,7 +197,11 @@ impl App {
             source_english: source.as_deref().map(english),
             target_english: english(&target),
             fallback_english: english(fallback),
+            part: None,
         };
+        let max_chars = self.cfg.chunk_chars;
+        let n_chunks = runner::split_chunks(&req.text, max_chars).iter().filter(|c| !c.trim().is_empty()).count();
+        self.parts = (n_chunks > 1).then_some((0, n_chunks));
         let timeout = Duration::from_secs(self.cfg.timeout_secs.max(5));
         let cancel = self.cancel.clone();
         let tx = self.result_tx.clone();
@@ -235,16 +210,23 @@ impl App {
         self.error = false;
         self.started = Instant::now();
         self.status = format!("{} 번역 중… ({} → {})", runner.name, source.as_deref().map(lang::label).unwrap_or("자동"), lang::label(&target));
+        if n_chunks > 1 {
+            self.status = format!("{} · 긴 글 {}조각", self.status, n_chunks);
+        }
         std::thread::spawn(move || {
             let t = Instant::now();
-            let r = runner::translate(&runner, &req, timeout, &cancel);
-            let _ = tx.send((generation, r, t.elapsed()));
+            let r = runner::translate_long(&runner, &req, max_chars, timeout, &cancel, |done, total, so_far| {
+                let _ = tx.send((generation, Msg::Progress(done, total, so_far.to_string())));
+                ctx.request_repaint();
+            });
+            let _ = tx.send((generation, Msg::Done(r, t.elapsed())));
             ctx.request_repaint();
         });
     }
 
     fn stop(&mut self) {
         self.cancel.kill();
+        self.parts = None;
         self.generation += 1;
         self.busy = false;
         self.last_key.clear();
@@ -277,11 +259,21 @@ impl App {
                 }
             }
         }
-        while let Ok((g, r, took)) = self.result_rx.try_recv() {
+        while let Ok((g, msg)) = self.result_rx.try_recv() {
             if g != self.generation {
                 continue;
             }
+            let (r, took) = match msg {
+                Msg::Progress(done, total, so_far) => {
+                    // 끝난 조각까지 먼저 보여 준다
+                    self.output = so_far;
+                    self.parts = Some((done, total));
+                    continue;
+                }
+                Msg::Done(r, took) => (r, took),
+            };
             self.busy = false;
+            let parts = self.parts.take();
             match r {
                 Ok(t) => {
                     if let Some(mut e) = self.pending.take() {
@@ -291,7 +283,10 @@ impl App {
                     }
                     self.output = t;
                     self.error = false;
-                    self.status = format!("완료 · {:.1}초", took.as_secs_f32());
+                    self.status = match parts {
+                        Some((_, n)) => format!("완료 · {}조각 · {:.1}초", n, took.as_secs_f32()),
+                        None => format!("완료 · {:.1}초", took.as_secs_f32()),
+                    };
                 }
                 Err(e) => {
                     self.last_key.clear();
@@ -523,7 +518,6 @@ impl App {
     fn settings_window(&mut self, ctx: &egui::Context) {
         let mut open = self.settings_open;
         let mut save = false;
-        let mut hotkey_apply = false;
         egui::Window::new("설정").open(&mut open).resizable(false).show(ctx, |ui| {
             egui::Grid::new("settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("주 언어");
@@ -534,18 +528,6 @@ impl App {
                 ui.end_row();
                 ui.label("");
                 ui.weak("주 언어로 쓴 글 → 보조 언어, 그 밖 → 주 언어");
-                ui.end_row();
-
-                ui.label("클립보드 번역 단축키");
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.hk_text).desired_width(170.0));
-                    if ui.button("적용").clicked() {
-                        hotkey_apply = true;
-                    }
-                });
-                ui.end_row();
-                ui.label("");
-                ui.weak("예: control+alt+KeyT, control+shift+KeyY, alt+F2");
                 ui.end_row();
 
                 ui.label("Ctrl+C 두 번");
@@ -567,7 +549,13 @@ impl App {
                 ui.label("기다리는 시간(ms)");
                 save |= ui.add(egui::DragValue::new(&mut self.cfg.debounce_ms).range(200..=3000)).changed();
                 ui.end_row();
-                ui.label("시간 제한(초)");
+                ui.label("긴 글 나누기(자)");
+                save |= ui
+                    .add(egui::DragValue::new(&mut self.cfg.chunk_chars).range(0..=20000))
+                    .on_hover_text("원문이 이보다 길면 문단 단위로 나눠 차례로 번역합니다. 0이면 나누지 않습니다")
+                    .changed();
+                ui.end_row();
+                ui.label("시간 제한(초, 조각마다)");
                 save |= ui.add(egui::DragValue::new(&mut self.cfg.timeout_secs).range(10..=600)).changed();
                 ui.end_row();
 
@@ -593,13 +581,6 @@ impl App {
             ui.weak("CLI 명령·모델 목록은 설정 파일의 runners에서 고칠 수 있습니다.");
         });
         self.settings_open = open;
-        if hotkey_apply {
-            self.cfg.hotkey = self.hk_text.trim().to_string();
-            self.error = false;
-            self.status = format!("단축키: {}", self.cfg.hotkey);
-            self.apply_hotkey();
-            save = true;
-        }
         if save {
             self.cfg.save();
         }
@@ -648,7 +629,11 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 if self.busy {
                     ui.spinner();
-                    ui.label(format!("{} {:.1}초", self.status, self.started.elapsed().as_secs_f32()));
+                    let p = match self.parts {
+                        Some((d, n)) => format!(" · {}/{} 끝남", d, n),
+                        None => String::new(),
+                    };
+                    ui.label(format!("{}{} {:.1}초", self.status, p, self.started.elapsed().as_secs_f32()));
                 } else if self.error {
                     ui.colored_label(ui.visuals().error_fg_color, self.status.lines().next().unwrap_or(""))
                         .on_hover_text(&self.status);
@@ -656,9 +641,9 @@ impl eframe::App for App {
                     ui.label(&self.status);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let hk = self.cfg.hotkey.replace("control", "Ctrl").replace("alt", "Alt").replace("shift", "Shift").replace("Key", "");
-                    let dc = if self.cfg.double_copy { " / Ctrl+C 두 번" } else { "" };
-                    ui.weak(format!("클립보드 번역: {hk}{dc}"));
+                    if self.cfg.double_copy {
+                        ui.weak("클립보드 번역: Ctrl+C 두 번");
+                    }
                 });
             });
         });
