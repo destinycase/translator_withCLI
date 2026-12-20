@@ -884,7 +884,7 @@ impl App {
                 return;
             }
         }
-        if out == doc.path {
+        if crate::doc::same_file(&out, &doc.path) {
             self.file.message = "원본과 같은 파일에는 저장할 수 없습니다".into();
             self.file.error = true;
             return;
@@ -908,7 +908,6 @@ impl App {
             timeout: Duration::from_secs(self.cfg.timeout_secs.max(5)),
         };
         self.file_cancel.kill();
-        self.img_cancel.kill();
         self.file_cancel = Cancel::default();
         let cancel = self.file_cancel.clone();
         self.file.busy = true;
@@ -924,10 +923,13 @@ impl App {
             let t = Instant::now();
             let ptx = tx.clone();
             let pctx = ctx.clone();
-            let r = crate::doc::translate_file(&doc, &job, &out, &cancel, move |d, n| {
-                let _ = ptx.send((gen, FileMsg::Progress(d, n)));
-                pctx.request_repaint();
-            })
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::doc::translate_file(&doc, &job, &out, &cancel, move |d, n| {
+                    let _ = ptx.send((gen, FileMsg::Progress(d, n)));
+                    pctx.request_repaint();
+                })
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("파일 번역 중 내부 오류가 났습니다")))
             .map(|_| out);
             let _ = tx.send((gen, FileMsg::Done(r, t.elapsed())));
             ctx.request_repaint();
@@ -1192,6 +1194,7 @@ impl eframe::App for App {
         crate::tray::EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
         self.cancel.kill();
         self.file_cancel.kill();
+        self.img_cancel.kill();
         crate::session::shutdown();
         self.cfg.save();
     }
@@ -1269,7 +1272,14 @@ impl App {
         if self.img.busy {
             self.img_cancel.kill();
         }
-        let ci = egui::ColorImage::from_rgba_unmultiplied([pic.width as usize, pic.height as usize], &pic.rgba);
+        if pic.width == 0 || pic.height == 0 || pic.rgba.len() != pic.width as usize * pic.height as usize * 4 {
+            self.img.message = "그림을 읽지 못했습니다(크기가 맞지 않음)".into();
+            self.img.error = true;
+            return;
+        }
+        // 화면에 보일 그림은 긴 변 4096px 이하로 줄인다(그래픽 카드의 텍스처 한도). 번역에는 원본을 자른다
+        let (pw, ph, prgba) = pic.preview(4096);
+        let ci = egui::ColorImage::from_rgba_unmultiplied([pw as usize, ph as usize], &prgba);
         let texture = ctx.load_texture("img-tab", ci, egui::TextureOptions::LINEAR);
         let gen = self.img.generation + 1;
         self.img = ImgTr {
@@ -1349,7 +1359,10 @@ impl App {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let t = Instant::now();
-            let r = pic.crop_png(sel, 2000).and_then(|png| runner::translate_image(&runner, &req, &png, timeout, &cancel));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                pic.crop_png(sel, 2000).and_then(|png| runner::translate_image(&runner, &req, &png, timeout, &cancel))
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("이미지 번역 중 내부 오류가 났습니다")));
             let _ = tx.send((gen, (r, t.elapsed(), false)));
             ctx.request_repaint();
         });
@@ -1459,6 +1472,9 @@ impl App {
                     let (iw, ih) = (pic.width as f32, pic.height as f32);
                     let scale = (avail.x / iw).min(avail.y / ih).min(1.0);
                     let size = egui::vec2(iw * scale, ih * scale);
+                    if size.x < 1.0 || size.y < 1.0 {
+                        return;
+                    }
                     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::drag());
                     ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                     // 화면 좌표 ↔ 그림 픽셀
@@ -1539,3 +1555,4 @@ impl App {
         });
     }
 }
+

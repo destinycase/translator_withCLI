@@ -451,8 +451,19 @@ pub fn translate_file(doc: &Doc, job: &Job, out: &Path, cancel: &crate::runner::
     if doc.segments.is_empty() {
         bail!("파일에서 번역할 글을 찾지 못했습니다");
     }
+    if same_file(out, &doc.path) {
+        bail!("원본과 같은 파일에는 저장할 수 없습니다");
+    }
     let t = crate::runner::translate_segments(&job.runner, &job.request, &doc.segments, job.batch_chars, job.parallel, job.timeout, cancel, progress)?;
     write(doc, &t, out)
+}
+
+/// 같은 파일인지 (Windows는 대소문자·경로 표기를 가리지 않으므로 실제 경로로 비교)
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a.to_string_lossy().to_lowercase().replace('/', "\\") == b.to_string_lossy().to_lowercase().replace('/', "\\"),
+    }
 }
 
 #[cfg(test)]
@@ -475,6 +486,18 @@ mod tests {
         let mut s = String::new();
         z.by_name(name).unwrap().read_to_string(&mut s).unwrap();
         s
+    }
+
+    #[test]
+    fn same_file_ignores_case_and_slashes() {
+        let d = std::env::temp_dir().join("translator_withCLI_same_test");
+        let _ = std::fs::create_dir_all(&d);
+        let f = d.join("Doc.docx");
+        std::fs::write(&f, b"x").unwrap();
+        let upper = std::path::PathBuf::from(f.to_string_lossy().to_uppercase().replace('\\', "/"));
+        assert!(same_file(&upper, &f));
+        assert!(!same_file(&d.join("other.docx"), &f));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
