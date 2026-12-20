@@ -1,0 +1,56 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod config;
+mod hotkey;
+mod lang;
+mod runner;
+
+fn main() -> eframe::Result<()> {
+    // 시험용: cli-translator --once "Hello"  → 콘솔에 번역 결과
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--once") {
+        let text = args[2..].join(" ");
+        let mut cfg = config::Config::load();
+        if let Ok(id) = std::env::var("TRANSLATOR_RUNNER") {
+            cfg.active_runner = id;
+        }
+        let det = lang::Detector::new();
+        let d = det.detect(&text);
+        let src = d.as_ref().filter(|d| d.confidence >= lang::SURE).map(|d| d.code);
+        let tgt = lang::auto_target(src.unwrap_or(""), &cfg.primary_lang, &cfg.secondary_lang);
+        let en = |c: &str| lang::by_code(c).map(|l| l.english.to_string()).unwrap_or_default();
+        let req = runner::Request {
+            text,
+            source_english: src.map(en),
+            target_english: en(&tgt),
+            fallback_english: en(if tgt == cfg.primary_lang { &cfg.secondary_lang } else { &cfg.primary_lang }),
+        };
+        let r = cfg.runner().unwrap();
+        eprintln!("[{} {} {}] {:?} -> {}", r.name, r.model, r.effort, src, tgt);
+        match runner::translate(r, &req, std::time::Duration::from_secs(cfg.timeout_secs), &runner::Cancel::default()) {
+            Ok(t) => println!("{t}"),
+            Err(e) => eprintln!("오류: {e:#}"),
+        }
+        return Ok(());
+    }
+
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title(concat!("CLI 번역기 v", env!("CARGO_PKG_VERSION")))
+            .with_inner_size([980.0, 560.0])
+            .with_min_inner_size([640.0, 360.0]),
+        ..Default::default()
+    };
+    eframe::run_native("CLI 번역기", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+}
+
+#[cfg(test)]
+mod version_tests {
+    /// VERSION 파일이 버전의 원본이다. Cargo.toml의 version이 같아야 한다.
+    #[test]
+    fn version_file_matches_cargo() {
+        let v = include_str!("../VERSION").trim();
+        assert_eq!(v, env!("CARGO_PKG_VERSION"), "VERSION과 Cargo.toml의 version을 맞추세요");
+    }
+}

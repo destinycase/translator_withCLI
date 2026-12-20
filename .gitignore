@@ -1,0 +1,14 @@
+# Cargo build output
+target/
+# release bundles and scratch work
+dist/
+work/
+# Claude Code: only shared launch settings
+.claude/*
+!.claude/launch.json
+# never by accident: secrets, half-written files, Office lock files, Windows thumbnails
+.env
+.env.*
+*.part
+~$*
+Thumbs.db

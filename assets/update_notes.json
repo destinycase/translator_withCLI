@@ -1,0 +1,24 @@
+{
+  "about": "Update notes, one per stable version (x.y means what changed on the way to x.y.1, since the stable version before it), newest first. Patches after a stable version add their points to the NEXT stable line's note; declaring that stable version finalizes it. Write what the user sees and does differently, not how it was built.",
+  "notes": [
+    {
+      "version": "0.1",
+      "title": "0.1 (첫 안정 버전)",
+      "sections": [
+        {
+          "head": "번역",
+          "items": [
+            "입력한 글의 언어를 자동으로 알아내서 Claude, Codex, Antigravity 중 고른 CLI로 번역합니다. 입력이 멈추면 자동으로 번역하고, Ctrl+Enter로 바로 번역할 수도 있습니다.",
+            "어디서든 Ctrl+Alt+T를 누르거나 Ctrl+C를 빠르게 두 번 누르면 클립보드 글을 바로 번역합니다."
+          ]
+        },
+        {
+          "head": "설정",
+          "items": [
+            "위쪽 줄에서 CLI·모델·추론 수준을 고르고, '↻ 모델'로 CLI의 모델 목록을 새로 받습니다. 주 언어·보조 언어, 단축키, 자동 번역 대기 시간은 설정에서 바꿉니다."
+          ]
+        }
+      ]
+    }
+  ]
+}

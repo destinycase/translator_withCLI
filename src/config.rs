@@ -1,0 +1,231 @@
+//! 설정 파일. CLI 묶음(runners)은 TL_UI의 tlui.config.json 구조를 따른다.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Runner {
+    pub id: String,
+    pub name: String,
+    /// 실행 명령. `{model_args}`, `{effort_args}`, `{prompt}`, `{last}` 자리를 채운다.
+    pub cmd: Vec<String>,
+    /// 요청문을 표준 입력으로 줄지(참) / 명령 인자(`{prompt}`)로 줄지(거짓)
+    pub stdin: bool,
+    /// 결과를 어디서 읽을지: "stdout" 또는 "last"(`{last}` 파일)
+    pub output: String,
+    pub model: String,
+    pub model_args: Vec<String>,
+    pub models: Vec<String>,
+    /// 모델 목록을 받아 오는 명령(선택)
+    pub models_cmd: Vec<String>,
+    /// models_cmd 출력 형식: "lines"(줄마다 첫 단어) 또는 "codex_json"
+    pub models_format: String,
+    pub effort: String,
+    pub effort_args: Vec<String>,
+    pub efforts: Vec<String>,
+    pub efforts_by_model: BTreeMap<String, Vec<String>>,
+    pub env: BTreeMap<String, String>,
+    pub note: String,
+}
+
+impl Default for Runner {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            cmd: vec![],
+            stdin: true,
+            output: "stdout".into(),
+            model: String::new(),
+            model_args: vec![],
+            models: vec![],
+            models_cmd: vec![],
+            models_format: "lines".into(),
+            effort: String::new(),
+            effort_args: vec![],
+            efforts: vec![],
+            efforts_by_model: BTreeMap::new(),
+            env: BTreeMap::new(),
+            note: String::new(),
+        }
+    }
+}
+
+impl Runner {
+    /// 지금 모델에서 고를 수 있는 추론 수준
+    pub fn efforts_for_model(&self) -> &[String] {
+        self.efforts_by_model
+            .get(&self.model)
+            .map(|v| v.as_slice())
+            .unwrap_or(&self.efforts)
+    }
+
+    /// 모델을 바꾼 뒤 지금 추론 수준이 그 모델에 없으면 가장 낮은 값으로 맞춘다.
+    pub fn fix_effort(&mut self) {
+        let list = self.efforts_for_model().to_vec();
+        if list.is_empty() {
+            return;
+        }
+        if !list.contains(&self.effort) {
+            self.effort = list[0].clone();
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub config_version: u32,
+    pub runners: Vec<Runner>,
+    pub active_runner: String,
+    /// 주 언어: 이 언어가 아닌 글은 이 언어로 번역
+    pub primary_lang: String,
+    /// 보조 언어: 주 언어로 된 글은 이 언어로 번역
+    pub secondary_lang: String,
+    /// 클립보드 번역 단축키 (global-hotkey 형식, 예: "control+alt+KeyT")
+    pub hotkey: String,
+    /// Ctrl+C 두 번으로 클립보드 번역
+    pub double_copy: bool,
+    pub double_copy_ms: u64,
+    pub timeout_secs: u64,
+    pub auto_translate: bool,
+    pub debounce_ms: u64,
+}
+
+pub const CONFIG_VERSION: u32 = 1;
+
+fn s(v: &[&str]) -> Vec<String> {
+    v.iter().map(|x| x.to_string()).collect()
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let five = s(&["low", "medium", "high", "xhigh", "max"]);
+        let claude = Runner {
+            id: "claude".into(),
+            name: "Claude".into(),
+            cmd: s(&[
+                "claude", "-p", "--output-format", "text", "--tools", "",
+                "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
+                "{model_args}", "{effort_args}",
+            ]),
+            stdin: true,
+            model: "claude-haiku-5-5".into(),
+            model_args: s(&["--model", "{model}"]),
+            models: s(&["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]),
+            effort: "low".into(),
+            effort_args: s(&["--effort", "{effort}"]),
+            efforts: five.clone(),
+            env: BTreeMap::from([("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into())]),
+            note: "도구를 모두 끄고(--tools \"\") 글만 받는다.".into(),
+            ..Default::default()
+        };
+        let codex = Runner {
+            id: "codex".into(),
+            name: "Codex".into(),
+            cmd: s(&[
+                "codex", "exec", "{model_args}", "{effort_args}", "--skip-git-repo-check",
+                "--ephemeral", "-s", "read-only", "--color", "never", "-o", "{last}", "-",
+            ]),
+            stdin: true,
+            output: "last".into(),
+            model: "gpt-5.6-luna".into(),
+            model_args: s(&["-m", "{model}"]),
+            models: s(&["gpt-5.6-terra", "gpt-5.6-luna"]),
+            models_cmd: s(&["codex", "debug", "models"]),
+            models_format: "codex_json".into(),
+            effort: "low".into(),
+            effort_args: s(&["-c", "model_reasoning_effort=\"{effort}\""]),
+            efforts: five.clone(),
+            efforts_by_model: BTreeMap::from([
+                ("gpt-5.6-terra".into(), s(&["low", "medium", "high", "xhigh", "max", "ultra"])),
+                ("gpt-5.6-luna".into(), five.clone()),
+            ]),
+            note: "읽기 전용 샌드박스. 마지막 답은 -o 파일로 받는다.".into(),
+            ..Default::default()
+        };
+        let agy = Runner {
+            id: "agy".into(),
+            name: "Antigravity".into(),
+            cmd: s(&[
+                "agy", "{model_args}", "--output-format", "text", "--disable-slash-commands",
+                "--print-timeout", "5m", "-p={prompt}",
+            ]),
+            stdin: false,
+            model: "gemini-4-neon-low".into(),
+            model_args: s(&["--model", "{model}"]),
+            models: s(&[
+                "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high",
+                "gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high",
+                "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high",
+                "claude-sonnet-5-5-low", "claude-opus-5-5-low",
+            ]),
+            models_cmd: s(&["agy", "models"]),
+            note: "추론 수준은 모델 이름에 들어 있다(…-low, …-high). --effort를 따로 주지 않는다.".into(),
+            ..Default::default()
+        };
+        Self {
+            config_version: CONFIG_VERSION,
+            runners: vec![claude, codex, agy],
+            active_runner: "claude".into(),
+            primary_lang: "ko".into(),
+            secondary_lang: "en".into(),
+            hotkey: "control+alt+KeyT".into(),
+            double_copy: true,
+            double_copy_ms: 500,
+            timeout_secs: 90,
+            auto_translate: true,
+            debounce_ms: 700,
+        }
+    }
+}
+
+impl Config {
+    pub fn path() -> PathBuf {
+        directories::ProjectDirs::from("", "", "translator_withCLI")
+            .map(|d| d.config_dir().join("config.json"))
+            .unwrap_or_else(|| PathBuf::from("config.json"))
+    }
+
+    pub fn load() -> Self {
+        let p = Self::path();
+        match std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str::<Config>(&t).ok()) {
+            Some(mut c) => {
+                // 기본 CLI가 빠져 있으면 채운다 (사용자가 더한 CLI는 그대로)
+                for d in Config::default().runners {
+                    if !c.runners.iter().any(|r| r.id == d.id) {
+                        c.runners.push(d);
+                    }
+                }
+                c
+            }
+            None => {
+                let c = Config::default();
+                c.save();
+                c
+            }
+        }
+    }
+
+    pub fn save(&self) {
+        let p = Self::path();
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(t) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(p, t);
+        }
+    }
+
+    pub fn runner(&self) -> Option<&Runner> {
+        self.runners.iter().find(|r| r.id == self.active_runner).or(self.runners.first())
+    }
+
+    pub fn runner_mut(&mut self) -> Option<&mut Runner> {
+        let id = self.active_runner.clone();
+        let idx = self.runners.iter().position(|r| r.id == id).unwrap_or(0);
+        self.runners.get_mut(idx)
+    }
+}
