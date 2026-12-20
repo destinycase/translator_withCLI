@@ -56,6 +56,8 @@ pub struct App {
     pending: Option<history::Entry>,
     quitting: bool,
     hwnd_set: bool,
+    /// 마지막으로 본 창 위치·크기. 바뀌면 자동 저장이 돌도록 한 번 더 그린다
+    last_rect: Option<egui::Rect>,
     _tray: Option<crate::tray::Tray>,
 }
 
@@ -124,12 +126,13 @@ impl App {
             models_rx,
             models_busy: false,
             history,
-            history_open: false,
+            history_open: cc.storage.and_then(|s| eframe::get_value(s, "history_open")).unwrap_or(false),
             history_query: String::new(),
             history_clear_armed: false,
             pending: None,
             quitting: false,
             hwnd_set: false,
+            last_rect: None,
             _tray: tray.ok(),
         };
         if let Some(e) = tray_err {
@@ -438,15 +441,25 @@ impl App {
         }
     }
 
-    fn history_window(&mut self, ctx: &egui::Context) {
+    /// 기본 창 오른쪽의 기록 패널. 너비는 끌어서 바꾸고, 다음 실행 때도 그대로다.
+    fn history_panel(&mut self, ctx: &egui::Context) {
         let mut open = self.history_open;
         let mut load: Option<usize> = None;
         let mut remove: Option<usize> = None;
         let mut clear = false;
-        egui::Window::new("번역 기록").open(&mut open).default_size([520.0, 420.0]).show(ctx, |ui| {
+        egui::SidePanel::right("history_panel").resizable(true).default_width(320.0).width_range(220.0..=900.0).show(ctx, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.strong("번역 기록");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("닫기").clicked() {
+                        open = false;
+                    }
+                });
+            });
             ui.horizontal(|ui| {
                 ui.label("찾기");
-                ui.add(egui::TextEdit::singleline(&mut self.history_query).hint_text("원문이나 번역문의 글").desired_width(220.0));
+                ui.add(egui::TextEdit::singleline(&mut self.history_query).hint_text("원문이나 번역문의 글").desired_width((ui.available_width() - 120.0).max(80.0)));
                 ui.weak(format!("{}개", self.history.entries.len()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = if self.history_clear_armed { "정말 모두 지우기" } else { "모두 지우기" };
@@ -469,23 +482,21 @@ impl App {
                     if !q.is_empty() && !e.input.to_lowercase().contains(&q) && !e.output.to_lowercase().contains(&q) {
                         continue;
                     }
-                    ui.horizontal(|ui| {
-                        ui.weak(format!("{} · {} → {} · {} {}", e.time, lang::label(&e.source), lang::label(&e.target), e.runner, e.model));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("지우기").clicked() {
-                                remove = Some(i);
-                            }
-                            if ui.small_button("불러오기").on_hover_text("원문과 번역을 칸에 넣습니다").clicked() {
-                                load = Some(i);
-                            }
-                        });
-                    });
+                    ui.add(egui::Label::new(egui::RichText::new(format!("{} · {} → {} · {} {}", e.time, lang::label(&e.source), lang::label(&e.target), e.runner, e.model)).weak().small()).wrap());
                     let one = |s: &str| {
                         let line: String = s.lines().next().unwrap_or("").chars().take(80).collect();
                         if line.chars().count() < s.chars().count() { format!("{line}…") } else { line }
                     };
                     ui.label(one(&e.input));
                     ui.label(egui::RichText::new(one(&e.output)).strong());
+                    ui.horizontal(|ui| {
+                        if ui.small_button("불러오기").on_hover_text("원문과 번역을 칸에 넣습니다").clicked() {
+                            load = Some(i);
+                        }
+                        if ui.small_button("지우기").clicked() {
+                            remove = Some(i);
+                        }
+                    });
                     ui.separator();
                 }
             });
@@ -616,6 +627,16 @@ impl eframe::App for App {
                 }
             }
         }
+        // 창을 옮기거나 크기를 바꾸면, 자동 저장(5초마다, 그릴 때만 돈다)이 놓치지 않게 저장 시점 뒤에 한 번 더 그린다
+        let rect = ctx.input(|i| i.viewport().outer_rect);
+        if rect.is_some() && rect != self.last_rect {
+            self.last_rect = rect;
+            ctx.request_repaint_after(Duration::from_millis(5500));
+        }
+        // 기록 패널 열고 닫기, 패널 너비 끌기 같은 마우스 조작 뒤에도 같은 이유로 한 번 더 그린다
+        if ctx.input(|i| i.pointer.any_released()) {
+            ctx.request_repaint_after(Duration::from_millis(5500));
+        }
         // 창 닫기 → 트레이로 숨김 (끝내기는 트레이 메뉴)
         if ctx.input(|i| i.viewport().close_requested()) && self.cfg.close_to_tray && !self.quitting && self._tray.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -655,6 +676,10 @@ impl eframe::App for App {
                 });
             });
         });
+
+        if self.history_open {
+            self.history_panel(ctx);
+        }
 
         egui::CentralPanel::default().show(ctx, |ui| {
             let h = ui.available_height() - 34.0;
@@ -720,9 +745,15 @@ impl eframe::App for App {
         if self.settings_open {
             self.settings_window(ctx);
         }
-        if self.history_open {
-            self.history_window(ctx);
-        }
+    }
+
+    /// 트레이에서 끝낼 때는 창이 숨어 있어 끝날 때 저장이 안 될 수 있으므로 자주 저장한다(작은 파일)
+    fn auto_save_interval(&self) -> Duration {
+        Duration::from_secs(5)
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, "history_open", &self.history_open);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

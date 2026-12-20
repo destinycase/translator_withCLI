@@ -20,7 +20,7 @@ CLI 번역기를 개선하거나 문제를 이야기할 때 같은 대상을 같
 | ↻ 모델 (모델 목록 받기) | CLI에서 모델 목록을 새로 받는 버튼 (`models_cmd`) |
 | 상태 줄 | 맨 아래 줄. 진행(긴 글이면 끝난 조각 수)·완료·오류와 클립보드 번역 방법 |
 | 설정 창 | ⚙ 설정으로 여는 창 |
-| 기록 창 | 위쪽 줄의 **기록**이나 트레이 메뉴로 여는 번역 기록 목록 |
+| 기록 패널 | 위쪽 줄의 **기록**이나 트레이 메뉴로 기본 창 오른쪽에 여는 번역 기록 목록 (`history_panel`) |
 | 트레이 아이콘, 트레이 메뉴 | 작업 표시줄 트레이의 아이콘과 그 오른쪽 단추 메뉴(열기·클립보드 번역·번역 기록·끝내기) |
 
 ## 2. 기능과 개념
@@ -54,6 +54,7 @@ CLI 번역기를 개선하거나 문제를 이야기할 때 같은 대상을 같
 | 트레이 (`tray.rs`) | 트레이 아이콘과 메뉴 |
 | 창 다루기 (`window.rs`) | 창 보이기·숨기기(Win32) |
 | 기록 (`history.rs`) | 번역 기록 읽기·쓰기 |
+| 창 상태 파일 | `%APPDATA%\translator_withCLI\config\window.ron`. 창 위치·크기, 기록 패널을 열었는지와 너비 (eframe 저장 기능) |
 | 기록 파일 | `%APPDATA%\translator_withCLI\config\history.jsonl` |
 | 설정 파일 | `%APPDATA%\translator_withCLI\config\config.json` |
 | CLI 묶음 (`runners`) | CLI 하나의 실행 방법. TL_UI의 `tlui.config.json`과 같은 구조 |

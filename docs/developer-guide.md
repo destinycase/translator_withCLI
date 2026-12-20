@@ -35,8 +35,8 @@
 | 단축키 (`src/hotkey.rs`) | `Ctrl+C` 두 번 감지(키 상태를 15ms마다 살핀다. 훅을 걸지 않아 다른 프로그램의 `Ctrl+C`를 막지 않는다) | 다른 프로그램에서 두 번 눌러 번역되는지 |
 | 트레이 (`src/tray.rs`) | 트레이 아이콘(코드로 그린 32×32)과 메뉴. 메뉴·아이콘 이벤트는 화면 스레드 밖에서 오므로 창은 Win32로 바로 띄우고 신호를 보낸다. **끝내기**는 신호를 보낸 뒤 1.5초 안에 끝나지 않으면 프로세스를 끝낸다 | 트레이 메뉴 넷과 아이콘 누르기 |
 | 창 다루기 (`src/window.rs`) | 창 핸들을 나눠 갖고 Win32로 보이기·숨기기. 숨긴 창은 egui가 다시 그리지 않으므로 egui 명령 대신 이것을 쓴다 | 숨긴 뒤 `Ctrl+C` 두 번·트레이로 다시 나오는지 |
-| 기록 (`src/history.rs`) | `history.jsonl` 읽기·쓰기, 같은 글의 마지막 기록 바꾸기, 남길 수 넘으면 오래된 것 지우기. 쓸 때는 `.part`에 쓴 뒤 바꿔 넣는다 | `cargo test`, 기록 창 |
-| 진입점 (`src/main.rs`) | 창 띄우기, 한 번 번역(`--once`), 버전 일치 시험 | |
+| 기록 (`src/history.rs`) | `history.jsonl` 읽기·쓰기, 같은 글의 마지막 기록 바꾸기, 남길 수 넘으면 오래된 것 지우기. 쓸 때는 `.part`에 쓴 뒤 바꿔 넣는다 | `cargo test`, 기록 패널 |
+| 진입점 (`src/main.rs`) | 창 띄우기(창 상태 저장 켜기: `persist_window`, `persistence_path` = `window.ron`), 한 번 번역(`--once`), 버전 일치 시험 | |
 | 업데이트 노트 (`assets/update_notes.json`) | 안정 버전 단위의 사용자용 변경 요약. 아직 띄우는 화면은 없다 | |
 
 ### CLI별 실행 방법(기본값)
@@ -98,6 +98,10 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 | `effort`, `effort_args`, `efforts`, `efforts_by_model` | 추론 수준. 고른 값, 옵션, 고를 수 있는 값, 모델별 값. 고를 값이 없으면(Antigravity) 옵션을 뺍니다 |
 | `env` | 실행할 때 더할 환경 변수 |
 | `note` | 사람이 읽는 메모 |
+
+### 창 상태 저장
+
+eframe의 저장 기능(`persistence`)으로 창 위치·크기, egui 메모리(기록 패널 너비), `history_open`을 `window.ron`에 남깁니다. eframe은 **화면을 그릴 때만** 자동 저장(5초마다, `auto_save_interval`)을 하므로, 창을 옮기거나 크기를 바꾼 뒤, 또는 마우스를 놓은 뒤에는 5.5초 뒤에 한 번 더 그리게 해서 저장을 놓치지 않게 합니다. 정상으로 끝날 때도 저장합니다. `persistence_path`는 폴더가 아닌 **파일** 경로여야 합니다.
 
 ## 5. 빌드와 시험
 

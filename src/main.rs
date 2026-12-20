@@ -51,9 +51,12 @@ fn main() -> eframe::Result<()> {
             .with_title(concat!("CLI 번역기 v", env!("CARGO_PKG_VERSION")))
             .with_inner_size([980.0, 560.0])
             .with_min_inner_size([640.0, 360.0]),
+        // 창 위치·크기와 화면 상태를 설정 폴더의 window.ron에 남기고 다음 실행 때 되살린다
+        persist_window: true,
+        persistence_path: Some(config::Config::path().with_file_name("window.ron")),
         ..Default::default()
     };
-    eframe::run_native("CLI 번역기", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+    eframe::run_native("translator_withCLI", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
 }
 
 #[cfg(test)]
