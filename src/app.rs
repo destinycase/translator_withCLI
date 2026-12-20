@@ -655,6 +655,18 @@ impl App {
                     let _ = std::process::Command::new("explorer").arg(Config::path()).spawn();
                 }
             });
+            ui.horizontal(|ui| {
+                let dir = Config::path().parent().map(|d| d.to_path_buf()).unwrap_or_default();
+                ui.weak(format!("데이터 폴더: {}", dir.display()));
+                if ui
+                    .small_button("폴더 열기")
+                    .on_hover_text("설정(config.json), 번역 기록(history.jsonl), 창 상태(window.ron)가 있는 폴더를 탐색기로 엽니다")
+                    .clicked()
+                {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                }
+            });
             ui.weak("CLI 명령·모델 목록은 설정 파일의 runners에서 고칠 수 있습니다.");
         });
         self.settings_open = open;
