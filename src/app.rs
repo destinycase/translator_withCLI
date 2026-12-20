@@ -57,6 +57,8 @@ pub struct App {
     quitting: bool,
     hwnd_set: bool,
     /// 마지막으로 본 창 위치·크기. 바뀌면 자동 저장이 돌도록 한 번 더 그린다
+    /// CLI마다 이 PC에서 찾았는지 (시작할 때, 그리고 CLI를 고를 때 다시 찾는다)
+    installed: std::collections::HashMap<String, bool>,
     last_prewarm: Instant,
     last_rect: Option<egui::Rect>,
     _tray: Option<crate::tray::Tray>,
@@ -123,6 +125,7 @@ impl App {
             last_edit: None,
             last_key: String::new(),
             cancel: Cancel::default(),
+            installed: Default::default(),
             last_prewarm: Instant::now() - Duration::from_secs(60),
             trig_rx,
             double_copy,
@@ -143,6 +146,7 @@ impl App {
         if let Some(e) = tray_err {
             app.set_error(&e);
         }
+        app.installed = app.cfg.runners.iter().map(|r| (r.id.clone(), r.installed())).collect();
         app
     }
 
@@ -378,15 +382,32 @@ impl App {
             ui.separator();
             // CLI 선택
             let before = self.cfg.active_runner.clone();
+            let red = egui::Color32::from_rgb(210, 50, 50);
             let cur_name = self.cfg.runner().map(|r| r.name.clone()).unwrap_or_default();
-            egui::ComboBox::from_id_salt("runner").selected_text(cur_name).show_ui(ui, |ui| {
+            let cur_ok = self.installed.get(&self.cfg.active_runner).copied().unwrap_or(true);
+            let cur_text = if cur_ok { egui::RichText::new(cur_name) } else { egui::RichText::new(cur_name).color(red) };
+            let installed = self.installed.clone();
+            egui::ComboBox::from_id_salt("runner").selected_text(cur_text).show_ui(ui, |ui| {
                 for r in &self.cfg.runners {
-                    ui.selectable_value(&mut self.cfg.active_runner, r.id.clone(), &r.name);
+                    let mut t = egui::RichText::new(&r.name);
+                    if !installed.get(&r.id).copied().unwrap_or(true) {
+                        t = t.color(red);
+                    }
+                    ui.selectable_value(&mut self.cfg.active_runner, r.id.clone(), t)
+                        .on_hover_text(if installed.get(&r.id).copied().unwrap_or(true) { "" } else { "이 PC에서 찾지 못했습니다" });
                 }
             });
             let mut cfg_changed = before != self.cfg.active_runner;
+            if cfg_changed {
+                // 고르는 사이에 설치했을 수도 있으니 고른 CLI를 다시 찾아본다
+                if let Some(r) = self.cfg.runner() {
+                    self.installed.insert(r.id.clone(), r.installed());
+                }
+            }
 
-            if let Some(r) = self.cfg.runner_mut() {
+            if !self.installed.get(&self.cfg.active_runner).copied().unwrap_or(true) {
+                ui.colored_label(red, "선택된 CLI를 확인하지 못했습니다.");
+            } else if let Some(r) = self.cfg.runner_mut() {
                 let m_before = r.model.clone();
                 let shown = if r.model.is_empty() { "(기본 모델)".to_string() } else { r.model.clone() };
                 egui::ComboBox::from_id_salt("model").selected_text(shown).width(210.0).height(480.0).show_ui(ui, |ui| {
@@ -640,7 +661,7 @@ impl eframe::App for App {
         // 고른 CLI가 띄워 두기를 쓰면 미리 띄운다(1초에 한 번만 확인)
         if self.last_prewarm.elapsed() > Duration::from_secs(1) {
             self.last_prewarm = Instant::now();
-            if let Some(r) = self.cfg.runner() {
+            if let Some(r) = self.cfg.runner().filter(|r| self.installed.get(&r.id).copied().unwrap_or(true)) {
                 crate::session::prewarm(r);
             }
         }

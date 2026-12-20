@@ -57,6 +57,11 @@ impl Default for Runner {
 }
 
 impl Runner {
+    /// 실행 명령의 첫 단어(프로그램)가 PATH에 있는지
+    pub fn installed(&self) -> bool {
+        self.cmd.first().map(|p| which::which(p).is_ok()).unwrap_or(false)
+    }
+
     /// 지금 모델에서 고를 수 있는 추론 수준
     pub fn efforts_for_model(&self) -> &[String] {
         self.efforts_by_model
@@ -232,10 +237,25 @@ impl Config {
                 c
             }
             None => {
-                let c = Config::default();
+                // 처음 실행: 설치된 CLI 가운데 하나를 고른다
+                let mut c = Config::default();
+                c.pick_first_runner(|r| r.installed());
                 c.save();
                 c
             }
+        }
+    }
+
+    /// 처음 설정할 때 고를 CLI 순서
+    pub const FIRST_RUNNER_ORDER: [&'static str; 3] = ["codex", "claude", "agy"];
+
+    /// 설치된 CLI를 정해진 순서(codex, claude, agy, 그 밖)로 찾아 고른다. 하나도 없으면 그대로 둔다.
+    pub fn pick_first_runner(&mut self, installed: impl Fn(&Runner) -> bool) {
+        let rank = |id: &str| Self::FIRST_RUNNER_ORDER.iter().position(|x| *x == id).unwrap_or(usize::MAX);
+        let mut list: Vec<&Runner> = self.runners.iter().collect();
+        list.sort_by_key(|r| rank(&r.id));
+        if let Some(r) = list.into_iter().find(|r| installed(r)) {
+            self.active_runner = r.id.clone();
         }
     }
 
@@ -288,6 +308,19 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_runner_order() {
+        let pick = |have: &[&str]| {
+            let mut c = Config::default();
+            c.pick_first_runner(|r| have.contains(&r.id.as_str()));
+            c.active_runner
+        };
+        assert_eq!(pick(&["agy", "claude", "codex"]), "codex");
+        assert_eq!(pick(&["agy", "claude"]), "claude");
+        assert_eq!(pick(&["agy"]), "agy");
+        assert_eq!(pick(&[]), Config::default().active_runner);
+    }
 
     #[test]
     fn migrate_v6_adds_agy_session_only_for_default_cmd() {

@@ -106,6 +106,10 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 
 eframe의 저장 기능(`persistence`)으로 창 위치·크기, egui 메모리(기록 패널 너비), `history_open`을 `window.ron`에 남깁니다. eframe은 **화면을 그릴 때만** 자동 저장(5초마다, `auto_save_interval`)을 하므로, 창을 옮기거나 크기를 바꾼 뒤, 또는 마우스를 놓은 뒤에는 5.5초 뒤에 한 번 더 그리게 해서 저장을 놓치지 않게 합니다. 정상으로 끝날 때도 저장합니다. `persistence_path`는 폴더가 아닌 **파일** 경로여야 합니다.
 
+### 설치된 CLI 찾기
+
+`Runner::installed()`는 실행 명령의 첫 단어를 PATH에서 찾습니다(`which`). 화면은 시작할 때 모든 CLI를 찾고, CLI를 고를 때 그 CLI를 다시 찾습니다. 찾지 못한 CLI는 목록에 붉게, 고르면 모델·추론 대신 안내 문구를 보이고 미리 띄우기도 하지 않습니다. 설정 파일이 없을 때(처음 실행)만 `Config::pick_first_runner`가 `FIRST_RUNNER_ORDER`(codex, claude, agy) 순서로 설치된 것을 고릅니다. 하나도 없으면 기본값(Claude)을 둡니다. 로그인 여부는 확인하지 않습니다.
+
 ### 하나만 실행 (`src/single.rs`)
 
 시작할 때 이름 붙은 뮤텍스 `Local\translator_withCLI.single`을 만듭니다. 이미 있으면 이름 붙은 이벤트 `Local\translator_withCLI.show`를 켜고 끝납니다. 그 전에 `AllowSetForegroundWindow`로 먼저 뜬 프로그램이 창을 앞으로 가져올 수 있게 허락합니다. 먼저 뜬 프로그램은 이 이벤트를 기다리는 스레드가 `window::show()`로 창을 보이고 다시 그리게 합니다. `--once`는 막지 않습니다. 디버그·릴리스 빌드도 같은 이름을 쓰므로 함께 뜨지 않습니다.
