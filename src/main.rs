@@ -3,6 +3,7 @@
 mod app;
 mod autostart;
 mod config;
+mod doc;
 mod history;
 mod hotkey;
 mod lang;
@@ -42,6 +43,7 @@ fn main() -> eframe::Result<()> {
             fallback_english: en(if tgt == cfg.primary_lang { &cfg.secondary_lang } else { &cfg.primary_lang }),
             part: None,
             context: None,
+            segmented: false,
         };
         let r = cfg.runner().unwrap();
         eprintln!("[{} {} {}] {:?} -> {}", r.name, r.model, r.effort, src, tgt);
@@ -51,6 +53,51 @@ fn main() -> eframe::Result<()> {
         }
         eprintln!("  {:.1}초", started.elapsed().as_secs_f32());
         }
+        session::shutdown();
+        return Ok(());
+    }
+
+    // 시험용: cli-translator --file <문서> [결과 경로]  → 파일 번역 (설정의 CLI, 자동 언어)
+    if args.get(1).map(String::as_str) == Some("--file") {
+        let mut cfg = config::Config::load();
+        if let Ok(id) = std::env::var("TRANSLATOR_RUNNER") {
+            cfg.active_runner = id;
+        }
+        let src = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_default());
+        let started = std::time::Instant::now();
+        let r = (|| -> anyhow::Result<std::path::PathBuf> {
+            let d = doc::load(&src)?;
+            let det = lang::Detector::new();
+            let found = det.detect(&doc::sample(&d));
+            let s = found.as_ref().filter(|d| d.confidence >= lang::SURE).map(|d| d.code);
+            let tgt = lang::auto_target(s.unwrap_or(""), &cfg.primary_lang, &cfg.secondary_lang);
+            let en = |c: &str| lang::by_code(c).map(|l| l.english.to_string()).unwrap_or_default();
+            let out = args.get(3).map(std::path::PathBuf::from).unwrap_or_else(|| doc::default_out_path(&src, d.kind, &cfg.file_out_dir, &tgt));
+            let runner = cfg.runner().cloned().ok_or_else(|| anyhow::anyhow!("CLI 없음"))?;
+            eprintln!("[{} {}] {} 문단 {}개, {:?} -> {}, 동시 {}", runner.name, runner.model, d.kind.label(), d.segments.len(), s, tgt, cfg.file_parallel);
+            let job = doc::Job {
+                runner,
+                request: runner::Request {
+                    text: String::new(),
+                    source_english: s.map(en),
+                    target_english: en(&tgt),
+                    fallback_english: en(if tgt == cfg.primary_lang { &cfg.secondary_lang } else { &cfg.primary_lang }),
+                    part: None,
+                    context: None,
+                    segmented: false,
+                },
+                batch_chars: cfg.chunk_chars,
+                parallel: cfg.file_parallel,
+                timeout: std::time::Duration::from_secs(cfg.timeout_secs.max(5)),
+            };
+            doc::translate_file(&d, &job, &out, &runner::Cancel::default(), |a, b| eprintln!("  {a}/{b}"))?;
+            Ok(out)
+        })();
+        match r {
+            Ok(p) => println!("{}", p.display()),
+            Err(e) => eprintln!("오류: {e:#}"),
+        }
+        eprintln!("  {:.1}초", started.elapsed().as_secs_f32());
         session::shutdown();
         return Ok(());
     }

@@ -2,6 +2,25 @@
   "about": "Update notes, one per stable version (x.y means what changed on the way to x.y.1, since the stable version before it), newest first. Patches after a stable version add their points to the NEXT stable line's note; declaring that stable version finalizes it. Write what the user sees and does differently, not how it was built.",
   "notes": [
     {
+      "version": "1.1",
+      "title": "1.1",
+      "sections": [
+        {
+          "head": "파일 번역",
+          "items": [
+            "위쪽 줄의 **📄 파일**(또는 창에 파일 끌어 놓기)로 Word·PowerPoint·PDF 파일을 통째로 번역해 새 파일로 저장합니다. Word·PowerPoint는 모양이 그대로 남고, PDF는 Word 파일로 만듭니다.",
+            "여러 부분을 동시에 번역해 빠릅니다. 동시에 몇 개를 돌릴지와 저장할 폴더는 설정에서 바꿉니다."
+          ]
+        },
+        {
+          "head": "실행",
+          "items": [
+            "자동 실행을 켜 둔 채 다른 곳의 프로그램을 실행해도, Windows 시작 때 실행되는 프로그램은 바뀌지 않습니다."
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0",
       "title": "1.0 (첫 안정 버전)",
       "sections": [

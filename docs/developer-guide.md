@@ -35,7 +35,8 @@
 | 단축키 (`src/hotkey.rs`) | `Ctrl+C` 두 번 감지(키 상태를 15ms마다 살핀다. 훅을 걸지 않아 다른 프로그램의 `Ctrl+C`를 막지 않는다) | 다른 프로그램에서 두 번 눌러 번역되는지 |
 | 띄워 두기 (`src/session.rs`) | 띄워 둔 CLI 하나와 미리 띄우기·새로 띄우기·끝내기 | `TRANSLATOR_DEBUG=1`로 `--once` |
 | 하나만 실행 (`src/single.rs`) | 이름 붙은 뮤텍스·이벤트로 둘째 실행을 막고 첫 창을 부름 | 두 번 실행 |
-| 자동 실행 (`src/autostart.rs`) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`의 `translator_withCLI` 값 쓰기·지우기. 값은 `"<exe>" --hidden` | 설정 창에서 켜고 끄기, `--hidden` 실행 |
+| 파일 번역 (`src/doc.rs`) | docx·pptx·pdf에서 번역할 문단 꺼내기, 번역한 글로 새 파일 쓰기, 기본 저장 경로. 병렬 번역은 `runner::translate_segments` | `cargo test`(docx·pptx 왕복, PDF 문단 잇기), `--file` |
+| 자동 실행 (`src/autostart.rs`) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`의 `translator_withCLI` 값 쓰기·지우기. 값은 `"<exe>" --hidden`. 시작할 때 적힌 exe가 없어졌을 때만 지금 exe로 고친다 | 설정 창에서 켜고 끄기, `--hidden` 실행 |
 | 트레이 (`src/tray.rs`) | 트레이 아이콘(`assets/icon/icon-32.rgba`)과 메뉴. 메뉴·아이콘 이벤트는 화면 스레드 밖에서 오므로 창은 Win32로 바로 띄우고 신호를 보낸다. **끝내기**는 신호를 보낸 뒤 1.5초 안에 끝나지 않으면 프로세스를 끝낸다(정상 끝내기가 시작됐으면 5초 더 기다린다) | 트레이 메뉴 넷과 아이콘 누르기 |
 | 창 다루기 (`src/window.rs`) | 창 핸들을 나눠 갖고 Win32로 보이기·숨기기. 숨긴 창은 egui가 다시 그리지 않으므로 egui 명령 대신 이것을 쓴다 | 숨긴 뒤 `Ctrl+C` 두 번·트레이로 다시 나오는지 |
 | 기록 (`src/history.rs`) | `history.jsonl` 읽기·쓰기, 같은 글의 마지막 기록 바꾸기, 남길 수 넘으면 오래된 것 지우기, 시작할 때 `history_days`일보다 오래된 것 지우기(시각을 읽지 못한 기록은 남김). 쓸 때는 `.part`에 쓴 뒤 바꿔 넣는다. 읽지 못하면(잠김, UTF-8 아님) 그 실행 동안 쓰지 않고(`read_only`), 읽지 못한 줄이 있으면 `history.jsonl.broken-<시각>.bak` 사본을 남긴 뒤 계속한다 | `cargo test`, 기록 패널 |
@@ -86,6 +87,8 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 | `primary_lang`, `secondary_lang` | 주 언어, 보조 언어(언어 코드) |
 | `chunk_chars` | 긴 글 나누기 기준 글자 수(기본 2000, 0이면 나누지 않음) |
 | `chunk_context_chars` | 다음 조각에 함께 보낼 앞 조각 끝부분의 길이(원문·번역 각각, 기본 500, 0이면 보내지 않음) |
+| `file_parallel` | 파일 번역에서 동시에 돌릴 CLI 수(기본 3, 1~8) |
+| `file_out_dir` | 파일 번역 결과의 기본 저장 폴더. 비면 원본 파일이 있는 폴더 |
 | `double_copy`, `double_copy_ms` | `Ctrl+C` 두 번 사용과 간격 |
 | `auto_translate`, `debounce_ms` | 자동 번역과 기다리는 시간 |
 | `timeout_secs` | 번역 한 번의 시간 제한 |
@@ -131,11 +134,19 @@ CLI 설정에 `session_cmd`가 있으면(기본은 Antigravity만) 그 명령을
 - 끝낼 때 `session::shutdown()`. 갑자기 끝나도 남지 않게 Windows 작업 묶음(Job, 닫히면 안의 프로세스를 끝냄)에 넣습니다.
 - 설정 판 6에서 예전 기본 agy 명령을 그대로 쓰던 경우에만 `session_cmd`를 채웁니다. 비우면 예전 방식으로 돌아갑니다.
 
+### 파일 번역 (`src/doc.rs`)
+
+- 읽기: docx는 `word/document.xml`, 머리글·바닥글, 각주·미주, pptx는 슬라이드(번호 순)와 슬라이드 노트의 XML에서 문단(`w:p`/`a:p`)마다 글 조각(`w:t`/`a:t`)을 찾아 이어 붙인 것을 한 문단으로 봅니다. 글자가 없는(숫자·기호뿐) 문단은 번역하지 않습니다. 글상자처럼 문단 안의 문단은 따로 셉니다.
+- 쓰기: 원본 zip을 그대로 복사하면서(그 밖의 파일은 압축된 채 복사) 고친 XML만 다시 씁니다. 문단의 첫 글 조각에 번역을 넣고 나머지 조각은 비웁니다(docx는 `xml:space="preserve"`를 붙임). `.part`에 다 쓴 뒤 바꿔 넣으므로 실패·취소하면 결과 파일이 생기지 않습니다.
+- PDF: `pdf-extract`로 쪽마다 글을 꺼내 빈 줄로 문단을 나누고, 줄 끝에서 나눈 낱말과 소문자로 이어지는 줄을 붙입니다. 결과는 최소한의 docx(문단, 쪽 나눔)로 씁니다.
+- 병렬 번역(`runner::translate_segments`): 문단을 `chunk_chars`자(300~6000) 또는 40개까지 묶고, 묶음을 `⟦번호⟧ 문단` 줄로 만들어 "번호를 그대로 두고 문단마다 번역하라"는 요청문으로 보냅니다(`Request::segmented`). 답을 번호로 나눠 개수가 맞지 않으면 그 묶음만 문단 하나씩 다시 번역합니다. 일꾼 `file_parallel`개가 묶음 대기열에서 꺼내 처리하고, 하나라도 실패하면 나머지를 끊습니다. 띄워 두기는 CLI 하나뿐이라 파일 번역에서는 쓰지 않습니다(매번 새로 실행).
+- 시험(120문단 docx, Codex): 동시 1개 127.8초 → 3개 43.9초. Claude 3개 18.6초, Antigravity 3개 44.8초. 세 CLI 모두 번호가 맞아 다시 번역한 묶음이 없었습니다.
+
 ## 5. 빌드와 시험
 
 - 빌드: `cargo build --release` → `target\release\cli-translator.exe`. 릴리스 빌드는 콘솔 창이 없습니다. 배포용은 `release-build.ps1`(아래 "배포")로 빌드해 exe에 빌드한 PC의 경로가 남지 않게 합니다.
 - 시험: `cargo test`. 긴 글 나누기(이어 붙이면 원문과 같음, 조각 길이, 문단 경계, 0이면 나누지 않음), 조각 번호와 앞 조각 문맥이 든 요청문, 문맥 끝부분 자르기, 번역 기록(더하기·바꾸기·넘침·다시 읽기·지우기, 임시 폴더에서), 자리 채우기, Antigravity의 추론 수준 빼기, Codex의 모델별 추론 수준 맞추기, 결과 정리, `VERSION`과 `Cargo.toml`의 버전 일치를 봅니다. AI CLI는 부르지 않습니다.
-- 실제 번역: 디버그 빌드로 `TRANSLATOR_CONFIG_DIR=<임시 폴더>`(실제 설정·기록·창 상태 대신 그 폴더를 씀), `TRANSLATOR_DEBUG=1`(띄워 두기로 했는지, 입력 토큰), `TRANSLATOR_RUNNER=<id>`(CLI), `TRANSLATOR_CHUNK=<글자 수>`(긴 글 나누기), `TRANSLATOR_CONTEXT=<글자 수>`(조각 사이 문맥) 환경 변수와 `--once "<글>"`(여러 문장을 `|`로 나누면 차례로 번역하고 하나마다 걸린 시간을 적음)을 주면 그 CLI로 번역해 출력합니다. 설정 판이 낮으면 읽으면서 올려 저장하므로, 실제 설정을 건드리지 않으려면 `TRANSLATOR_CONFIG_DIR`을 함께 씁니다.
+- 실제 번역: 디버그 빌드로 `TRANSLATOR_CONFIG_DIR=<임시 폴더>`(실제 설정·기록·창 상태 대신 그 폴더를 씀), `TRANSLATOR_DEBUG=1`(띄워 두기로 했는지, 입력 토큰), `TRANSLATOR_RUNNER=<id>`(CLI), `TRANSLATOR_CHUNK=<글자 수>`(긴 글 나누기), `TRANSLATOR_CONTEXT=<글자 수>`(조각 사이 문맥) 환경 변수와 `--once "<글>"`(여러 문장을 `|`로 나누면 차례로 번역하고 하나마다 걸린 시간을 적음)을 주면 그 CLI로 번역해 출력합니다. `--file <문서> [결과 경로]`는 그 문서를 파일 번역해 결과 경로를 출력합니다(언어는 자동, 동시 실행 수는 설정). 설정 판이 낮으면 읽으면서 올려 저장하므로, 실제 설정을 건드리지 않으려면 `TRANSLATOR_CONFIG_DIR`을 함께 씁니다.
 - 설치된 Rust가 1.93이어서 egui는 0.33을 씁니다(0.38은 1.95 이상 필요). `.cargo/config.toml`의 설정으로 다른 의존성도 이 Rust에 맞는 버전을 고릅니다.
 
 ## 6. 알려진 제약
@@ -143,6 +154,7 @@ CLI 설정에 `session_cmd`가 있으면(기본은 Antigravity만) 그 명령을
 - 결과는 번역이 끝난 뒤 한 번에 보입니다(조금씩 보여 주지 않음).
 - 번역 기록은 쓸 때마다 파일 전체를 다시 씁니다. 수천 개를 넘기면 느려질 수 있습니다.
 - 트레이로 숨긴 동안에는 화면이 다시 그려지지 않습니다. `Ctrl+C` 두 번·트레이 처리기가 창을 먼저 띄운 뒤 신호를 보냅니다.
+- 파일 번역: 한 문단 안의 글자 모양이 여러 가지면 첫 모양으로 통일됩니다. 문단 안의 줄바꿈·탭 자리는 번역 뒤 사라질 수 있습니다. PDF는 글만 남고, 표는 칸마다 문단이 됩니다. 차트·SmartArt·도형 안 WordArt의 글은 번역하지 않습니다. 옛 형식(.doc, .ppt)은 받지 않습니다.
 - 긴 글의 조각은 하나씩 차례로 번역합니다(동시에 보내지 않음). 조각이 많으면 오래 걸립니다. 앞 조각의 끝부분만 넘기므로, 훨씬 앞에서 정한 용어는 이어지지 않을 수 있습니다.
 - 자동 번역이 켜져 있으면 긴 글을 고칠 때마다 처음부터 다시 번역합니다.
 - 실행 파일이 약 43MB입니다(언어 인식 모델 포함).

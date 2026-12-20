@@ -19,6 +19,36 @@ enum Msg {
     Done(anyhow::Result<String>, Duration),
 }
 
+/// 파일 번역 스레드가 화면에 보내는 소식
+enum FileMsg {
+    /// 파일을 읽음 (문서, 알아낸 언어)
+    Loaded(anyhow::Result<(Arc<crate::doc::Doc>, Option<(&'static str, f64)>)>),
+    Progress(usize, usize),
+    Done(anyhow::Result<std::path::PathBuf>, Duration),
+}
+
+/// 파일 번역 창의 상태
+#[derive(Default)]
+struct FileTr {
+    open: bool,
+    path: Option<std::path::PathBuf>,
+    loading: bool,
+    doc: Option<Arc<crate::doc::Doc>>,
+    detected: Option<(&'static str, f64)>,
+    out: String,
+    /// 저장 경로를 사용자가 직접 바꿈 (언어가 바뀌어도 그대로 둔다)
+    out_custom: bool,
+    /// 저장 경로를 정한 대상 언어
+    out_lang: String,
+    busy: bool,
+    progress: (usize, usize),
+    started: Option<Instant>,
+    message: String,
+    error: bool,
+    result: Option<std::path::PathBuf>,
+    generation: u64,
+}
+
 type ModelsResult = (String, anyhow::Result<(Vec<String>, BTreeMap<String, Vec<String>>)>);
 
 pub struct App {
@@ -67,6 +97,10 @@ pub struct App {
     last_prewarm: Instant,
     /// 마지막으로 본 창 위치·크기. 바뀌면 자동 저장이 돌도록 한 번 더 그린다
     last_rect: Option<egui::Rect>,
+    file: FileTr,
+    file_cancel: Cancel,
+    file_tx: Sender<(u64, FileMsg)>,
+    file_rx: Receiver<(u64, FileMsg)>,
     _tray: Option<crate::tray::Tray>,
 }
 
@@ -100,6 +134,7 @@ impl App {
         let (result_tx, result_rx) = channel();
         let (trig_tx, trig_rx) = channel();
         let (models_tx, models_rx) = channel();
+        let (file_tx, file_rx) = channel();
 
         let ctx = cc.egui_ctx.clone();
         crate::single::listen(move || ctx.request_repaint());
@@ -152,6 +187,10 @@ impl App {
             launched: Instant::now(),
             start_hidden: std::env::args().any(|a| a == crate::autostart::HIDDEN_ARG) && tray.is_ok(),
             autostart: crate::autostart::is_enabled(),
+            file: FileTr::default(),
+            file_cancel: Cancel::default(),
+            file_tx,
+            file_rx,
             _tray: tray.ok(),
         };
         if let Some(e) = tray_err {
@@ -228,6 +267,7 @@ impl App {
             fallback_english: english(fallback),
             part: None,
             context: None,
+            segmented: false,
         };
         let max_chars = self.cfg.chunk_chars;
         let context_chars = self.cfg.chunk_context_chars;
@@ -478,6 +518,9 @@ impl App {
                 if ui.button("기록").on_hover_text("번역 기록").clicked() {
                     self.history_open = !self.history_open;
                 }
+                if ui.button("📄 파일").on_hover_text("Word·PowerPoint·PDF 파일 번역 (창에 파일을 끌어 놓아도 됩니다)").clicked() {
+                    self.file.open = !self.file.open;
+                }
             });
         });
         if changed && !self.input.trim().is_empty() {
@@ -647,6 +690,31 @@ impl App {
                     save = true;
                 }
                 ui.end_row();
+                ui.label("파일 번역 동시 실행");
+                if ui
+                    .add(egui::DragValue::new(&mut self.cfg.file_parallel).range(1..=8))
+                    .on_hover_text("파일을 번역할 때 CLI를 몇 개까지 함께 돌릴지. 많을수록 빠르지만 CLI 사용량을 빨리 쓰고 사용 한도에 걸리기 쉽습니다")
+                    .changed()
+                {
+                    save = true;
+                }
+                ui.end_row();
+                ui.label("파일 저장 폴더");
+                ui.horizontal(|ui| {
+                    let shown = if self.cfg.file_out_dir.is_empty() { "원본 파일이 있는 폴더".to_string() } else { self.cfg.file_out_dir.clone() };
+                    ui.label(shown);
+                    if ui.small_button("바꾸기…").clicked() {
+                        if let Some(d) = rfd::FileDialog::new().set_title("번역한 파일을 저장할 폴더").pick_folder() {
+                            self.cfg.file_out_dir = d.to_string_lossy().to_string();
+                            save = true;
+                        }
+                    }
+                    if !self.cfg.file_out_dir.is_empty() && ui.small_button("원본 폴더로").clicked() {
+                        self.cfg.file_out_dir.clear();
+                        save = true;
+                    }
+                });
+                ui.end_row();
             });
             ui.separator();
             ui.horizontal(|ui| {
@@ -672,6 +740,257 @@ impl App {
         self.settings_open = open;
         if save {
             self.cfg.save();
+        }
+    }
+}
+
+impl App {
+    /// 파일 번역의 (원문 언어, 대상 언어): 위쪽 줄의 언어 선택을 따르고, 자동이면 파일에서 알아낸 언어로
+    fn file_langs(&self) -> (Option<String>, String) {
+        let det = self.file.detected;
+        let source = if self.source == "auto" { det.filter(|(_, c)| *c >= lang::SURE).map(|(c, _)| c.to_string()) } else { Some(self.source.clone()) };
+        let target = if self.target == "auto" {
+            let guess = source.clone().or(det.map(|(c, _)| c.to_string())).unwrap_or_default();
+            lang::auto_target(&guess, &self.cfg.primary_lang, &self.cfg.secondary_lang)
+        } else {
+            self.target.clone()
+        };
+        (source, target)
+    }
+
+    fn file_pick(&mut self, ctx: &egui::Context, path: std::path::PathBuf) {
+        if self.file.busy {
+            self.file.message = "번역 중에는 파일을 바꿀 수 없습니다. 먼저 중지하세요".into();
+            self.file.error = true;
+            return;
+        }
+        let gen = self.file.generation + 1;
+        self.file = FileTr { open: true, generation: gen, path: Some(path.clone()), ..Default::default() };
+        if crate::doc::Kind::of(&path).is_none() {
+            self.file.message = "지원하는 파일은 Word(.docx), PowerPoint(.pptx), PDF입니다".into();
+            self.file.error = true;
+            return;
+        }
+        self.file.loading = true;
+        self.file.message = "파일을 읽는 중…".into();
+        let tx = self.file_tx.clone();
+        let det = self.detector.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let r = crate::doc::load(&path).map(|d| {
+                let found = det.detect(&crate::doc::sample(&d)).map(|x| (x.code, x.confidence));
+                (Arc::new(d), found)
+            });
+            let _ = tx.send((gen, FileMsg::Loaded(r)));
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_file(&mut self) {
+        while let Ok((g, msg)) = self.file_rx.try_recv() {
+            if g != self.file.generation {
+                continue;
+            }
+            match msg {
+                FileMsg::Loaded(r) => {
+                    self.file.loading = false;
+                    match r {
+                        Ok((d, det)) => {
+                            self.file.message = if d.segments.is_empty() {
+                                self.file.error = true;
+                                "파일에서 번역할 글을 찾지 못했습니다".into()
+                            } else {
+                                format!("{} 파일 · 번역할 문단 {}개", d.kind.label(), d.segments.len())
+                            };
+                            self.file.doc = Some(d);
+                            self.file.detected = det;
+                        }
+                        Err(e) => {
+                            self.file.message = format!("{e:#}");
+                            self.file.error = true;
+                        }
+                    }
+                }
+                FileMsg::Progress(d, n) => self.file.progress = (d, n),
+                FileMsg::Done(r, took) => {
+                    self.file.busy = false;
+                    match r {
+                        Ok(p) => {
+                            self.file.message = format!("완료 · {:.1}초 · {}", took.as_secs_f32(), p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+                            self.file.error = false;
+                            self.file.result = Some(p);
+                        }
+                        Err(e) => {
+                            self.file.message = format!("{e:#}");
+                            self.file.error = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn file_start(&mut self, ctx: &egui::Context) {
+        let Some(doc) = self.file.doc.clone() else { return };
+        let Some(runner) = self.cfg.runner().cloned() else { return };
+        if self.file.out.trim().is_empty() {
+            return;
+        }
+        let out = std::path::PathBuf::from(self.file.out.trim());
+        if let Some(dir) = out.parent() {
+            if !dir.as_os_str().is_empty() && !dir.exists() {
+                self.file.message = format!("저장할 폴더가 없습니다: {}", dir.display());
+                self.file.error = true;
+                return;
+            }
+        }
+        if out == doc.path {
+            self.file.message = "원본과 같은 파일에는 저장할 수 없습니다".into();
+            self.file.error = true;
+            return;
+        }
+        let (source, target) = self.file_langs();
+        let english = |c: &str| lang::by_code(c).map(|l| l.english.to_string()).unwrap_or_else(|| c.to_string());
+        let fallback = if target == self.cfg.primary_lang { &self.cfg.secondary_lang } else { &self.cfg.primary_lang };
+        let job = crate::doc::Job {
+            runner,
+            request: Request {
+                text: String::new(),
+                source_english: source.as_deref().map(english),
+                target_english: english(&target),
+                fallback_english: english(fallback),
+                part: None,
+                context: None,
+                segmented: false,
+            },
+            batch_chars: self.cfg.chunk_chars,
+            parallel: self.cfg.file_parallel,
+            timeout: Duration::from_secs(self.cfg.timeout_secs.max(5)),
+        };
+        self.file_cancel.kill();
+        self.file_cancel = Cancel::default();
+        let cancel = self.file_cancel.clone();
+        self.file.busy = true;
+        self.file.error = false;
+        self.file.result = None;
+        self.file.progress = (0, doc.segments.len());
+        self.file.started = Some(Instant::now());
+        self.file.message = format!("{} 번역 중… ({} → {}, 동시 {})", job.runner.name, source.as_deref().map(lang::label).unwrap_or("자동"), lang::label(&target), job.parallel.clamp(1, 8));
+        let gen = self.file.generation;
+        let tx = self.file_tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            let ptx = tx.clone();
+            let pctx = ctx.clone();
+            let r = crate::doc::translate_file(&doc, &job, &out, &cancel, move |d, n| {
+                let _ = ptx.send((gen, FileMsg::Progress(d, n)));
+                pctx.request_repaint();
+            })
+            .map(|_| out);
+            let _ = tx.send((gen, FileMsg::Done(r, t.elapsed())));
+            ctx.request_repaint();
+        });
+    }
+
+    fn file_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.file.open;
+        let mut pick: Option<std::path::PathBuf> = None;
+        let mut start = false;
+        egui::Window::new("파일 번역").open(&mut open).resizable(false).min_width(520.0).max_width(520.0).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.file.busy, egui::Button::new("파일 고르기…")).clicked() {
+                    pick = rfd::FileDialog::new().set_title("번역할 파일").add_filter("문서 (docx, pptx, pdf)", &["docx", "pptx", "pdf"]).pick_file();
+                }
+                match &self.file.path {
+                    Some(p) => ui.label(p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).on_hover_text(p.display().to_string()),
+                    None => ui.weak("Word(.docx)·PowerPoint(.pptx)·PDF를 고르거나 창에 끌어 놓으세요"),
+                };
+            });
+            if self.file.doc.is_some() {
+                let (source, target) = self.file_langs();
+                ui.label(format!(
+                    "{} → {}   (위쪽 줄의 언어 선택을 따릅니다)",
+                    source.as_deref().map(lang::label).unwrap_or("자동(알 수 없음)"),
+                    lang::label(&target)
+                ));
+                // 저장 경로: 직접 바꾸지 않았으면 대상 언어에 맞춰 정한다
+                if let Some(doc) = &self.file.doc {
+                    if !self.file.out_custom && self.file.out_lang != target {
+                        self.file.out = crate::doc::default_out_path(&doc.path, doc.kind, &self.cfg.file_out_dir, &target).to_string_lossy().to_string();
+                        self.file.out_lang = target.clone();
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.label("저장:");
+                    if ui.add_enabled(!self.file.busy, egui::TextEdit::singleline(&mut self.file.out).desired_width(400.0)).changed() {
+                        self.file.out_custom = true;
+                    }
+                    if ui.add_enabled(!self.file.busy, egui::Button::new("바꾸기…")).clicked() {
+                        let cur = std::path::PathBuf::from(&self.file.out);
+                        let ext = self.file.doc.as_ref().map(|d| d.kind.out_ext()).unwrap_or("docx");
+                        let mut dlg = rfd::FileDialog::new().set_title("번역한 파일 저장").add_filter(ext, &[ext]);
+                        if let Some(d) = cur.parent() {
+                            dlg = dlg.set_directory(d);
+                        }
+                        if let Some(n) = cur.file_name() {
+                            dlg = dlg.set_file_name(n.to_string_lossy());
+                        }
+                        if let Some(p) = dlg.save_file() {
+                            self.file.out = p.to_string_lossy().to_string();
+                            self.file.out_custom = true;
+                        }
+                    }
+                });
+                if self.file.doc.as_ref().is_some_and(|d| d.kind == crate::doc::Kind::Pdf) {
+                    ui.weak("PDF는 글만 꺼내 Word(.docx) 파일로 만듭니다. 배치·그림·표 모양은 남지 않습니다.");
+                }
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if self.file.busy {
+                    if ui.button("중지").clicked() {
+                        self.file_cancel.kill();
+                    }
+                    ui.spinner();
+                    let (d, n) = self.file.progress;
+                    let secs = self.file.started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+                    ui.add(egui::ProgressBar::new(if n > 0 { d as f32 / n as f32 } else { 0.0 }).desired_width(180.0).text(format!("{d}/{n} 문단 · {secs:.0}초")));
+                    ctx.request_repaint_after(Duration::from_millis(500));
+                } else {
+                    let ready = self.file.doc.as_ref().is_some_and(|d| !d.segments.is_empty()) && !self.file.loading;
+                    if ui.add_enabled(ready, egui::Button::new("번역 시작")).clicked() {
+                        start = true;
+                    }
+                    if self.file.loading {
+                        ui.spinner();
+                    }
+                    if let Some(p) = &self.file.result {
+                        if ui.button("파일 열기").clicked() {
+                            let _ = std::process::Command::new("explorer").arg(p).spawn();
+                        }
+                        if ui.button("폴더 열기").clicked() {
+                            let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
+                        }
+                    }
+                }
+            });
+            if !self.file.message.is_empty() && !self.file.busy {
+                if self.file.error {
+                    ui.colored_label(ui.visuals().error_fg_color, &self.file.message);
+                } else {
+                    ui.label(&self.file.message);
+                }
+            } else if self.file.busy {
+                ui.weak(&self.file.message);
+            }
+        });
+        self.file.open = open;
+        if let Some(p) = pick {
+            self.file_pick(ctx, p);
+        }
+        if start {
+            self.file_start(ctx);
         }
     }
 }
@@ -729,6 +1048,13 @@ impl eframe::App for App {
             crate::window::hide();
         }
         self.poll(ctx);
+        self.poll_file();
+        // 창에 끌어 놓은 파일은 파일 번역으로
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if let Some(p) = dropped.into_iter().next() {
+            self.file.open = true;
+            self.file_pick(ctx, p);
+        }
 
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {
             self.start_translate(ctx, true);
@@ -831,6 +1157,9 @@ impl eframe::App for App {
         if self.settings_open {
             self.settings_window(ctx);
         }
+        if self.file.open {
+            self.file_window(ctx);
+        }
     }
 
     /// 트레이에서 끝낼 때는 창이 숨어 있어 끝날 때 저장이 안 될 수 있으므로 자주 저장한다(작은 파일)
@@ -845,6 +1174,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         crate::tray::EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
         self.cancel.kill();
+        self.file_cancel.kill();
         crate::session::shutdown();
         self.cfg.save();
     }

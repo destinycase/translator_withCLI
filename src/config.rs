@@ -108,6 +108,10 @@ pub struct Config {
     pub chunk_chars: usize,
     /// 긴 글: 다음 조각에 함께 보낼 앞 조각의 끝부분 길이(원문·번역 각각). 0이면 보내지 않음
     pub chunk_context_chars: usize,
+    /// 파일 번역: 동시에 돌릴 CLI 수 (1~8)
+    pub file_parallel: usize,
+    /// 파일 번역: 결과를 저장할 폴더. 비면 원본 파일이 있는 폴더
+    pub file_out_dir: String,
 }
 
 /// 설정 파일을 읽지 못한 실행에서는 저장하지 않는다
@@ -210,6 +214,8 @@ impl Default for Config {
             secondary_lang: "en".into(),
             chunk_chars: 2000,
             chunk_context_chars: 500,
+            file_parallel: 3,
+            file_out_dir: String::new(),
             double_copy: true,
             double_copy_ms: 500,
             timeout_secs: 90,

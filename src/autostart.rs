@@ -65,12 +65,29 @@ pub fn set(on: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// 켜져 있는데 실행 파일을 옮겼으면 지금 위치로 다시 적는다
+/// Run 값 `"<exe>" --hidden`에서 exe 경로를 꺼낸다
+fn registered_exe(value: &str) -> Option<std::path::PathBuf> {
+    let v = value.trim();
+    let path = if let Some(rest) = v.strip_prefix('"') { rest.split('"').next()? } else { v.split(' ').next()? };
+    (!path.is_empty()).then(|| std::path::PathBuf::from(path))
+}
+
+/// 자동 실행이 켜져 있는데 적힌 exe가 없어졌으면(옮김) 지금 exe로 고친다
 pub fn refresh_path() {
     #[cfg(windows)]
     if let (Some(cur), Some(want)) = (read(), command_line()) {
-        if cur != want {
+        // 적힌 exe가 아직 있으면 그대로 둔다 (다른 곳의 exe를 한 번 실행했다고 자동 실행 대상을 바꾸지 않는다)
+        if cur != want && !registered_exe(&cur).is_some_and(|p| p.exists()) {
             let _ = set(true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn registered_exe_parses_quoted_path() {
+        assert_eq!(super::registered_exe("\"C:\\A B\\x.exe\" --hidden").unwrap(), std::path::PathBuf::from("C:\\A B\\x.exe"));
+        assert_eq!(super::registered_exe("C:\\x.exe --hidden").unwrap(), std::path::PathBuf::from("C:\\x.exe"));
     }
 }
