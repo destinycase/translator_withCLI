@@ -106,6 +106,10 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 
 eframe의 저장 기능(`persistence`)으로 창 위치·크기, egui 메모리(기록 패널 너비), `history_open`을 `window.ron`에 남깁니다. eframe은 **화면을 그릴 때만** 자동 저장(5초마다, `auto_save_interval`)을 하므로, 창을 옮기거나 크기를 바꾼 뒤, 또는 마우스를 놓은 뒤에는 5.5초 뒤에 한 번 더 그리게 해서 저장을 놓치지 않게 합니다. 정상으로 끝날 때도 저장합니다. `persistence_path`는 폴더가 아닌 **파일** 경로여야 합니다.
 
+### 하나만 실행 (`src/single.rs`)
+
+시작할 때 이름 붙은 뮤텍스 `Local\translator_withCLI.single`을 만듭니다. 이미 있으면 이름 붙은 이벤트 `Local\translator_withCLI.show`를 켜고 끝납니다. 그 전에 `AllowSetForegroundWindow`로 먼저 뜬 프로그램이 창을 앞으로 가져올 수 있게 허락합니다. 먼저 뜬 프로그램은 이 이벤트를 기다리는 스레드가 `window::show()`로 창을 보이고 다시 그리게 합니다. `--once`는 막지 않습니다. 디버그·릴리스 빌드도 같은 이름을 쓰므로 함께 뜨지 않습니다.
+
 ### 띄워 두고 번역 (`src/session.rs`)
 
 CLI 설정에 `session_cmd`가 있으면(기본은 Antigravity만) 그 명령을 한 번 띄워 두고, 번역마다 표준 입력으로 `{"event":"user","message":{"content":"<요청문>"}}` 한 줄을 보낸 뒤 `{"event":"result",...}` 줄의 `response`를 결과로 씁니다. agy는 실행마다 로그인 확인·모델 목록 받기에 약 4초를 쓰므로 이것을 없애려는 것입니다.

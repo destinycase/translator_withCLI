@@ -94,6 +94,8 @@ impl App {
         let (models_tx, models_rx) = channel();
 
         let ctx = cc.egui_ctx.clone();
+        crate::single::listen(move || ctx.request_repaint());
+        let ctx = cc.egui_ctx.clone();
         let tray = crate::tray::create(trig_tx.clone(), move || ctx.request_repaint());
         let ctx = cc.egui_ctx.clone();
         let double_copy = DoubleCopy::start(trig_tx, move || ctx.request_repaint(), cfg.double_copy, cfg.double_copy_ms);

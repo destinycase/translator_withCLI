@@ -7,6 +7,7 @@ mod hotkey;
 mod lang;
 mod runner;
 mod session;
+mod single;
 mod tray;
 mod window;
 
@@ -50,6 +51,11 @@ fn main() -> eframe::Result<()> {
         eprintln!("  {:.1}초", started.elapsed().as_secs_f32());
         }
         session::shutdown();
+        return Ok(());
+    }
+
+    // 이미 실행 중이면 그 창을 불러오고 끝낸다
+    if !single::acquire() {
         return Ok(());
     }
 
