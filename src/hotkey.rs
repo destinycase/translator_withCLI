@@ -9,6 +9,12 @@ use std::time::{Duration, Instant};
 pub enum Trigger {
     /// 클립보드 글을 번역
     Clipboard,
+    /// 창 보이기
+    Show,
+    /// 번역 기록 열기
+    History,
+    /// 프로그램 끝내기
+    Quit,
 }
 
 /// Ctrl+C 두 번 감지기. 다른 프로그램의 Ctrl+C를 막지 않도록 키 상태만 살핀다(훅을 걸지 않음).
@@ -44,6 +50,7 @@ impl DoubleCopy {
                                 last = None;
                                 // 두 번째 복사가 클립보드에 들어갈 시간을 준다
                                 std::thread::sleep(Duration::from_millis(150));
+                                crate::window::show();
                                 let _ = tx.send(Trigger::Clipboard);
                                 wake();
                             }

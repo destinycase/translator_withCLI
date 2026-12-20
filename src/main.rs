@@ -2,9 +2,12 @@
 
 mod app;
 mod config;
+mod history;
 mod hotkey;
 mod lang;
 mod runner;
+mod tray;
+mod window;
 
 fn main() -> eframe::Result<()> {
     // 시험용: cli-translator --once "Hello"  → 콘솔에 번역 결과

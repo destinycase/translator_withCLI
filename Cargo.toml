@@ -1,6 +1,6 @@
 [package]
 name = "translator_withcli"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 rust-version = "1.93"
 
@@ -17,10 +17,13 @@ arboard = "3"
 global-hotkey = "0.11"
 which = "8"
 directories = "6"
+tray-icon = "0.21"
+raw-window-handle = "0.6"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 lingua = { version = "1.8", default-features = false, features = ["korean", "english", "japanese", "chinese", "french", "german", "spanish", "russian", "vietnamese", "italian", "portuguese"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
 
 [profile.release]
 opt-level = 3

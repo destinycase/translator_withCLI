@@ -92,9 +92,13 @@ pub struct Config {
     pub timeout_secs: u64,
     pub auto_translate: bool,
     pub debounce_ms: u64,
+    /// 창을 닫으면 끝내지 않고 트레이로 숨김
+    pub close_to_tray: bool,
+    /// 남길 번역 기록 수. 0이면 남기지 않음
+    pub history_max: usize,
 }
 
-pub const CONFIG_VERSION: u32 = 1;
+pub const CONFIG_VERSION: u32 = 2;
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
@@ -178,6 +182,8 @@ impl Default for Config {
             timeout_secs: 90,
             auto_translate: true,
             debounce_ms: 700,
+            close_to_tray: true,
+            history_max: 200,
         }
     }
 }
@@ -193,6 +199,7 @@ impl Config {
         let p = Self::path();
         match std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str::<Config>(&t).ok()) {
             Some(mut c) => {
+                c.config_version = CONFIG_VERSION;
                 // 기본 CLI가 빠져 있으면 채운다 (사용자가 더한 CLI는 그대로)
                 for d in Config::default().runners {
                     if !c.runners.iter().any(|r| r.id == d.id) {

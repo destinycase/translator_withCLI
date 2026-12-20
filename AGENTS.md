@@ -11,14 +11,14 @@
 1. **확인한 것만 완료라고 말한다.** 빌드·시험·실제 번역·화면을 직접 확인하지 못했으면 "확인하지 못함"이라고 보고한다.
 2. **번역할 때 CLI에 주는 권한은 최소로 둔다.** 번역에는 파일 편집이 필요 없다. Claude는 `--tools ""`, Codex는 `-s read-only`, 실행 폴더는 빈 임시 폴더. 권한을 넓히는 변경은 사용자 지시가 있을 때만 한다.
 3. **사용자가 번역한 글을 밖으로 보내지 않는다.** 고른 CLI 말고는 어디에도 보내지 않고, 시험 기록·보고서에 사용자의 실제 글을 옮기지 않는다(시험 문장은 지어낸 것만 쓴다).
-4. 이 PC의 설정 파일(`%APPDATA%\translator_withCLI\config\config.json`)을 시험 때문에 고치지 않는다. 시험은 `TRANSLATOR_RUNNER` 같은 환경 변수나 임시 설정으로 한다.
+4. 이 PC의 설정 파일과 번역 기록(`%APPDATA%\translator_withCLI\config\` 아래 `config.json`, `history.jsonl`)을 시험 때문에 고치지 않는다. 시험 중에 기록이 생겼으면 시험 전 상태로 되돌린다. 시험은 `TRANSLATOR_RUNNER` 같은 환경 변수나 임시 설정으로 한다.
 5. 커밋·버전·문서·배포 묶음을 다루거나 프로그램을 고칠 때는 `MAINTAINING.md`를 읽고 그대로 따른다.
 
 ## 폴더
 
 | 경로 | 내용 | git |
 | --- | --- | --- |
-| `src/` | 프로그램 코드(화면 `app.rs`, 설정 `config.rs`, 언어 인식 `lang.rs`, CLI 실행 `runner.rs`, 단축키 `hotkey.rs`) | 포함 |
+| `src/` | 프로그램 코드(화면 `app.rs`, 설정 `config.rs`, 언어 인식 `lang.rs`, CLI 실행 `runner.rs`, 단축키 `hotkey.rs`, 트레이 `tray.rs`, 창 다루기 `window.rs`, 번역 기록 `history.rs`) | 포함 |
 | `assets/` | 프로그램에 들어가는 자료(업데이트 노트 `update_notes.json` 등) | 포함 |
 | `docs/` | 프로젝트 문서(가이드, 용어 사전, 변경 이력, 기준판 문서) | 포함 |
 | `docs_dev/` | 내부 조사·검수·작업 보고서, 제안서 | 포함 |

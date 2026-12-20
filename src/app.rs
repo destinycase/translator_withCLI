@@ -1,6 +1,7 @@
 //! egui 화면
 
 use crate::config::Config;
+use crate::history::{self, History};
 use crate::hotkey::{DoubleCopy, Trigger};
 use crate::lang::{self, Detector, LANGS};
 use crate::runner::{self, Cancel, Request};
@@ -44,6 +45,15 @@ pub struct App {
     models_tx: Sender<ModelsResult>,
     models_rx: Receiver<ModelsResult>,
     models_busy: bool,
+    history: History,
+    history_open: bool,
+    history_query: String,
+    history_clear_armed: bool,
+    /// 진행 중인 번역의 기록 거리(결과가 오면 채워서 남긴다)
+    pending: Option<history::Entry>,
+    quitting: bool,
+    hwnd_set: bool,
+    _tray: Option<crate::tray::Tray>,
 }
 
 fn install_fonts(ctx: &egui::Context) {
@@ -83,13 +93,19 @@ impl App {
             let ctx = cc.egui_ctx.clone();
             GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
                 if e.state == HotKeyState::Pressed {
+                    crate::window::show();
                     let _ = tx.send(Trigger::Clipboard);
                     ctx.request_repaint();
                 }
             }));
         }
         let ctx = cc.egui_ctx.clone();
+        let tray = crate::tray::create(trig_tx.clone(), move || ctx.request_repaint());
+        let ctx = cc.egui_ctx.clone();
         let double_copy = DoubleCopy::start(trig_tx, move || ctx.request_repaint(), cfg.double_copy, cfg.double_copy_ms);
+        let tray_err = tray.as_ref().err().map(|e| format!("트레이 아이콘을 만들지 못했습니다: {e}"));
+        let mut history = History::load();
+        history.trim(cfg.history_max.max(1));
 
         let mut app = Self {
             hk_text: cfg.hotkey.clone(),
@@ -118,7 +134,18 @@ impl App {
             models_tx,
             models_rx,
             models_busy: false,
+            history,
+            history_open: false,
+            history_query: String::new(),
+            history_clear_armed: false,
+            pending: None,
+            quitting: false,
+            hwnd_set: false,
+            _tray: tray.ok(),
         };
+        if let Some(e) = tray_err {
+            app.set_error(&e);
+        }
         app.apply_hotkey();
         app
     }
@@ -185,6 +212,15 @@ impl App {
         let generation = self.generation;
         let english = |c: &str| lang::by_code(c).map(|l| l.english.to_string()).unwrap_or_else(|| c.to_string());
         let fallback = if target == self.cfg.primary_lang { &self.cfg.secondary_lang } else { &self.cfg.primary_lang };
+        self.pending = Some(history::Entry {
+            time: String::new(),
+            source: source.clone().unwrap_or_else(|| self.detected.map(|(c, _)| c.to_string()).unwrap_or_default()),
+            target: target.clone(),
+            runner: runner.id.clone(),
+            model: runner.model.clone(),
+            input: text.clone(),
+            output: String::new(),
+        });
         let req = Request {
             text,
             source_english: source.as_deref().map(english),
@@ -233,6 +269,12 @@ impl App {
         while let Ok(t) = self.trig_rx.try_recv() {
             match t {
                 Trigger::Clipboard => self.from_clipboard(ctx),
+                Trigger::Show => {}
+                Trigger::History => self.history_open = true,
+                Trigger::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
         }
         while let Ok((g, r, took)) = self.result_rx.try_recv() {
@@ -242,6 +284,11 @@ impl App {
             self.busy = false;
             match r {
                 Ok(t) => {
+                    if let Some(mut e) = self.pending.take() {
+                        e.time = history::now();
+                        e.output = t.clone();
+                        self.history.add(e, self.cfg.history_max);
+                    }
                     self.output = t;
                     self.error = false;
                     self.status = format!("완료 · {:.1}초", took.as_secs_f32());
@@ -384,10 +431,92 @@ impl App {
                 if ui.button("⚙ 설정").clicked() {
                     self.settings_open = !self.settings_open;
                 }
+                if ui.button("기록").on_hover_text("번역 기록").clicked() {
+                    self.history_open = !self.history_open;
+                }
             });
         });
         if changed && !self.input.trim().is_empty() {
             self.start_translate(ctx, false);
+        }
+    }
+
+    fn history_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.history_open;
+        let mut load: Option<usize> = None;
+        let mut remove: Option<usize> = None;
+        let mut clear = false;
+        egui::Window::new("번역 기록").open(&mut open).default_size([520.0, 420.0]).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("찾기");
+                ui.add(egui::TextEdit::singleline(&mut self.history_query).hint_text("원문이나 번역문의 글").desired_width(220.0));
+                ui.weak(format!("{}개", self.history.entries.len()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = if self.history_clear_armed { "정말 모두 지우기" } else { "모두 지우기" };
+                    let b = ui.add_enabled(!self.history.entries.is_empty(), egui::Button::new(label));
+                    if b.clicked() {
+                        if self.history_clear_armed {
+                            clear = true;
+                        }
+                        self.history_clear_armed = !self.history_clear_armed;
+                    }
+                });
+            });
+            if self.cfg.history_max == 0 {
+                ui.weak("기록을 남기지 않는 중입니다(설정의 '남길 번역 기록 수'가 0).");
+            }
+            ui.separator();
+            let q = self.history_query.to_lowercase();
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                for (i, e) in self.history.entries.iter().enumerate().rev() {
+                    if !q.is_empty() && !e.input.to_lowercase().contains(&q) && !e.output.to_lowercase().contains(&q) {
+                        continue;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.weak(format!("{} · {} → {} · {} {}", e.time, lang::label(&e.source), lang::label(&e.target), e.runner, e.model));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("지우기").clicked() {
+                                remove = Some(i);
+                            }
+                            if ui.small_button("불러오기").on_hover_text("원문과 번역을 칸에 넣습니다").clicked() {
+                                load = Some(i);
+                            }
+                        });
+                    });
+                    let one = |s: &str| {
+                        let line: String = s.lines().next().unwrap_or("").chars().take(80).collect();
+                        if line.chars().count() < s.chars().count() { format!("{line}…") } else { line }
+                    };
+                    ui.label(one(&e.input));
+                    ui.label(egui::RichText::new(one(&e.output)).strong());
+                    ui.separator();
+                }
+            });
+        });
+        self.history_open = open;
+        if let Some(i) = load {
+            let e = self.history.entries[i].clone();
+            self.input = e.input;
+            self.output = e.output;
+            self.detect_now();
+            self.target = e.target;
+            self.last_edit = None;
+            self.status = format!("기록을 불러왔습니다 ({})", e.time);
+            self.error = false;
+            // 불러온 내용은 다시 번역하지 않는다
+            let (src, tgt) = self.langs();
+            if let Some(r) = self.cfg.runner() {
+                self.last_key = format!("{}|{}|{}|{}|{}|{}", self.input.trim(), src.unwrap_or_default(), tgt, r.id, r.model, r.effort);
+            }
+        }
+        if let Some(i) = remove {
+            self.history.remove(i);
+        }
+        if clear {
+            self.history.clear();
+            self.history_clear_armed = false;
+            self.status = "번역 기록을 모두 지웠습니다".into();
+            self.error = false;
         }
     }
 
@@ -441,6 +570,18 @@ impl App {
                 ui.label("시간 제한(초)");
                 save |= ui.add(egui::DragValue::new(&mut self.cfg.timeout_secs).range(10..=600)).changed();
                 ui.end_row();
+
+                ui.label("창을 닫으면");
+                save |= ui.checkbox(&mut self.cfg.close_to_tray, "끝내지 않고 트레이로 숨김").changed();
+                ui.end_row();
+                ui.label("남길 번역 기록 수");
+                if ui.add(egui::DragValue::new(&mut self.cfg.history_max).range(0..=5000)).on_hover_text("0이면 기록을 남기지 않습니다").changed() {
+                    if self.cfg.history_max > 0 {
+                        self.history.trim(self.cfg.history_max);
+                    }
+                    save = true;
+                }
+                ui.end_row();
             });
             ui.separator();
             ui.horizontal(|ui| {
@@ -476,7 +617,21 @@ fn pick_lang(ui: &mut egui::Ui, id: &str, value: &mut String) -> bool {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if !self.hwnd_set {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(h) = frame.window_handle() {
+                if let RawWindowHandle::Win32(w) = h.as_raw() {
+                    crate::window::set_hwnd(w.hwnd.get());
+                    self.hwnd_set = true;
+                }
+            }
+        }
+        // 창 닫기 → 트레이로 숨김 (끝내기는 트레이 메뉴)
+        if ctx.input(|i| i.viewport().close_requested()) && self.cfg.close_to_tray && !self.quitting && self._tray.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            crate::window::hide();
+        }
         self.poll(ctx);
 
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {
@@ -571,6 +726,9 @@ impl eframe::App for App {
 
         if self.settings_open {
             self.settings_window(ctx);
+        }
+        if self.history_open {
+            self.history_window(ctx);
         }
     }
 
