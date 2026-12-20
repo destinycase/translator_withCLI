@@ -163,6 +163,8 @@ fn install_fonts(ctx: &egui::Context) {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_fonts(&cc.egui_ctx);
+        // 스크롤이 생기면 스크롤 바를 늘 보이게 한다(마우스를 올려야 나타나는 얇은 막대 대신)
+        cc.egui_ctx.all_styles_mut(|s| s.spacing.scroll = egui::style::ScrollStyle::solid());
         let cfg = Config::load();
         let (result_tx, result_rx) = channel();
         let (trig_tx, trig_rx) = channel();
@@ -508,7 +510,8 @@ impl App {
             } else if let Some(r) = self.cfg.runner_mut() {
                 let m_before = r.model.clone();
                 let shown = if r.model.is_empty() { "(기본 모델)".to_string() } else { r.model.clone() };
-                egui::ComboBox::from_id_salt("model").selected_text(shown).width(210.0).height(480.0).show_ui(ui, |ui| {
+                // 팝업 크기는 id별로 기억되므로, CLI나 모델 수가 바뀌면 새 id로 다시 잰다(짧은 목록의 크기를 물려받지 않게)
+                egui::ComboBox::from_id_salt(("model", r.id.clone(), r.models.len())).selected_text(shown).width(210.0).height(480.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut r.model, String::new(), "(기본 모델)");
                     for m in r.models.clone() {
                         ui.selectable_value(&mut r.model, m.clone(), m);
