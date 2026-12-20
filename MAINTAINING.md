@@ -20,7 +20,7 @@
 - 프로그램 변경의 기본 완료 범위: ① 수정과 패치 버전 증가 ② `cargo build --release`, `cargo test`, 바뀐 기능의 실제 실행 확인(번역이면 `--once`로 바뀐 CLI를 실제로 부른다. 화면이면 띄워서 본다) ③ `docs/history.md` 기록과 내부 보고서 ④ 로컬 커밋. `cargo test`는 AI CLI를 부르지 않고 실제 설정 파일을 건드리지 않는다. 사용자가 특정 단계를 보류·제외하면 그 지시를 따른다.
 - 커밋에는 그 작업의 코드·버전·이력을 함께 넣는다. 사용자나 다른 작업자의 변경을 임의로 포함하거나 되돌리지 않는다. 버전을 올린 커밋에는 태그 `v<버전>`을 붙인다. 원격 저장소 푸시는 사용자가 요청할 때만 한다.
 - 변경을 확인하려고 만드는 묶음은 배포 묶음이 아니다. `work/` 아래에 만들고, 확인한 뒤 지운다. `dist/`에는 넣지 않는다.
-- **배포 묶음은 사용자가 "배포"를 요청할 때만 만든다.** 묶음 이름은 `CLI_Translator_v<버전>.zip`, 안에는 `cli-translator.exe`와 `docs/user-guide.md`만 넣는다(`VERSION`, `README.md`, `AGENTS.md`·`CLAUDE.md`·`GEMINI.md`·`MAINTAINING.md`, `docs_dev/`는 넣지 않는다). 만든 뒤 압축 무결성·안의 exe 버전(창 제목)을 확인하고, 풀어서 실행까지 확인한다. 이전 버전 묶음의 확인 결과를 새 버전 결과로 보고하지 않는다.
+- **배포 묶음은 사용자가 "배포"를 요청할 때만 만든다.** 배포용 exe는 `release-build.ps1`로 빌드한다(빌드한 PC의 사용자 폴더·프로젝트 경로를 exe에서 지우고, 남았으면 실패한다. 그냥 `cargo build --release`로 만든 exe는 이 PC의 경로가 들어 있으므로 배포하지 않는다). 묶음 이름은 `CLI_Translator_v<버전>.zip`, 안에는 `cli-translator.exe`와 `docs/user-guide.md`만 넣는다(`VERSION`, `README.md`, `AGENTS.md`·`CLAUDE.md`·`GEMINI.md`·`MAINTAINING.md`, `docs_dev/`는 넣지 않는다). 만든 뒤 압축 무결성·안의 exe 버전(창 제목)을 확인하고, 풀어서 실행까지 확인한다. 이전 버전 묶음의 확인 결과를 새 버전 결과로 보고하지 않는다.
 
 ### 안정 버전(기준판)
 

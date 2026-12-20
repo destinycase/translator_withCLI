@@ -133,7 +133,7 @@ CLI 설정에 `session_cmd`가 있으면(기본은 Antigravity만) 그 명령을
 
 ## 5. 빌드와 시험
 
-- 빌드: `cargo build --release` → `target\release\cli-translator.exe`. 릴리스 빌드는 콘솔 창이 없습니다.
+- 빌드: `cargo build --release` → `target\release\cli-translator.exe`. 릴리스 빌드는 콘솔 창이 없습니다. 배포용은 `release-build.ps1`(아래 "배포")로 빌드해 exe에 빌드한 PC의 경로가 남지 않게 합니다.
 - 시험: `cargo test`. 긴 글 나누기(이어 붙이면 원문과 같음, 조각 길이, 문단 경계, 0이면 나누지 않음), 조각 번호와 앞 조각 문맥이 든 요청문, 문맥 끝부분 자르기, 번역 기록(더하기·바꾸기·넘침·다시 읽기·지우기, 임시 폴더에서), 자리 채우기, Antigravity의 추론 수준 빼기, Codex의 모델별 추론 수준 맞추기, 결과 정리, `VERSION`과 `Cargo.toml`의 버전 일치를 봅니다. AI CLI는 부르지 않습니다.
 - 실제 번역: 디버그 빌드로 `TRANSLATOR_CONFIG_DIR=<임시 폴더>`(실제 설정·기록·창 상태 대신 그 폴더를 씀), `TRANSLATOR_DEBUG=1`(띄워 두기로 했는지, 입력 토큰), `TRANSLATOR_RUNNER=<id>`(CLI), `TRANSLATOR_CHUNK=<글자 수>`(긴 글 나누기), `TRANSLATOR_CONTEXT=<글자 수>`(조각 사이 문맥) 환경 변수와 `--once "<글>"`(여러 문장을 `|`로 나누면 차례로 번역하고 하나마다 걸린 시간을 적음)을 주면 그 CLI로 번역해 출력합니다. 설정 판이 낮으면 읽으면서 올려 저장하므로, 실제 설정을 건드리지 않으려면 `TRANSLATOR_CONFIG_DIR`을 함께 씁니다.
 - 설치된 Rust가 1.93이어서 egui는 0.33을 씁니다(0.38은 1.95 이상 필요). `.cargo/config.toml`의 설정으로 다른 의존성도 이 Rust에 맞는 버전을 고릅니다.

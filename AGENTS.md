@@ -21,6 +21,7 @@
 | `src/` | 프로그램 코드(화면 `app.rs`, 설정 `config.rs`, 언어 인식 `lang.rs`, CLI 실행 `runner.rs`, 단축키 `hotkey.rs`, 트레이 `tray.rs`, 창 다루기 `window.rs`, 번역 기록 `history.rs`, 띄워 두기 `session.rs`, 하나만 실행 `single.rs`, 자동 실행 `autostart.rs`) | 포함 |
 | `assets/` | 프로그램에 들어가는 자료(업데이트 노트 `update_notes.json`, 아이콘 `icon/`과 만드는 스크립트 `make_icon.py`) | 포함 |
 | `build.rs` | 실행 파일에 아이콘 넣기 | 포함 |
+| `release-build.ps1` | 배포용 릴리스 빌드(exe에서 빌드한 PC의 경로 지우기) | 포함 |
 | `docs/` | 프로젝트 문서(가이드, 용어 사전, 변경 이력, 기준판 문서) | 포함 |
 | `docs_dev/` | 내부 조사·검수·작업 보고서, 제안서 | 포함 |
 | `VERSION` | 버전 한 줄(원본) | 포함 |

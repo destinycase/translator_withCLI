@@ -2,7 +2,7 @@
 
 **입력한 글의 언어를 자동으로 알아내서, PC에 설치된 AI CLI(Claude Code, Codex CLI, Antigravity)로 번역하는 Windows용 프로그램입니다.** 화면은 DeepL 데스크톱 앱을 참고했고, Rust(egui)로 만들었습니다.
 
-현재 버전은 **v1.0.1**(1차 안정 버전)입니다. 기준판 문서: [docs/baseline-v1.0.1.md](docs/baseline-v1.0.1.md).
+현재 버전은 **v1.0.2**입니다. 1차 안정 버전은 v1.0.1입니다. 기준판 문서: [docs/baseline-v1.0.1.md](docs/baseline-v1.0.1.md).
 
 ## 할 수 있는 일
 
