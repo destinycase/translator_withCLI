@@ -55,6 +55,7 @@ pub fn create(tx: Sender<Trigger>, wake: impl Fn() + Send + Sync + Clone + 'stat
                 // 화면이 숨어 있어 신호를 못 받을 때를 대비한 끝내기
                 std::thread::spawn(|| {
                     std::thread::sleep(std::time::Duration::from_millis(1500));
+                    crate::session::shutdown();
                     std::process::exit(0);
                 });
             }

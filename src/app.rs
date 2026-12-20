@@ -57,6 +57,7 @@ pub struct App {
     quitting: bool,
     hwnd_set: bool,
     /// 마지막으로 본 창 위치·크기. 바뀌면 자동 저장이 돌도록 한 번 더 그린다
+    last_prewarm: Instant,
     last_rect: Option<egui::Rect>,
     _tray: Option<crate::tray::Tray>,
 }
@@ -120,6 +121,7 @@ impl App {
             last_edit: None,
             last_key: String::new(),
             cancel: Cancel::default(),
+            last_prewarm: Instant::now() - Duration::from_secs(60),
             trig_rx,
             double_copy,
             settings_open: false,
@@ -633,6 +635,13 @@ impl eframe::App for App {
                 }
             }
         }
+        // 고른 CLI가 띄워 두기를 쓰면 미리 띄운다(1초에 한 번만 확인)
+        if self.last_prewarm.elapsed() > Duration::from_secs(1) {
+            self.last_prewarm = Instant::now();
+            if let Some(r) = self.cfg.runner() {
+                crate::session::prewarm(r);
+            }
+        }
         // 창을 옮기거나 크기를 바꾸면, 자동 저장(5초마다, 그릴 때만 돈다)이 놓치지 않게 저장 시점 뒤에 한 번 더 그린다
         let rect = ctx.input(|i| i.viewport().outer_rect);
         if rect.is_some() && rect != self.last_rect {
@@ -764,6 +773,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.cancel.kill();
+        crate::session::shutdown();
         self.cfg.save();
     }
 }

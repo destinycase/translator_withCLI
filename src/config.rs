@@ -28,6 +28,8 @@ pub struct Runner {
     pub efforts_by_model: BTreeMap<String, Vec<String>>,
     pub env: BTreeMap<String, String>,
     pub note: String,
+    /// 한 번 띄워 두고 번역마다 한 줄(stream-json)씩 보낼 명령. 비어 있으면 번역마다 `cmd`를 새로 실행한다.
+    pub session_cmd: Vec<String>,
 }
 
 impl Default for Runner {
@@ -49,6 +51,7 @@ impl Default for Runner {
             efforts_by_model: BTreeMap::new(),
             env: BTreeMap::new(),
             note: String::new(),
+            session_cmd: vec![],
         }
     }
 }
@@ -102,7 +105,7 @@ pub struct Config {
     pub chunk_context_chars: usize,
 }
 
-pub const CONFIG_VERSION: u32 = 5;
+pub const CONFIG_VERSION: u32 = 6;
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
@@ -171,6 +174,10 @@ impl Default for Config {
                 "claude-sonnet-5-5-low", "claude-opus-5-5-low",
             ]),
             models_cmd: s(&["agy", "models"]),
+            session_cmd: s(&[
+                "agy", "{model_args}", "--input-format", "stream-json", "--output-format", "stream-json",
+                "--disable-slash-commands", "-p=",
+            ]),
             note: "추론 수준은 모델 이름에 들어 있다(…-low, …-high). --effort를 따로 주지 않는다.".into(),
             ..Default::default()
         };
@@ -196,6 +203,10 @@ impl Default for Config {
 
 impl Config {
     pub fn path() -> PathBuf {
+        // 시험용: 실제 설정·기록·창 상태 파일 대신 다른 폴더를 쓴다
+        if let Some(d) = std::env::var_os("TRANSLATOR_CONFIG_DIR") {
+            return PathBuf::from(d).join("config.json");
+        }
         directories::ProjectDirs::from("", "", "translator_withCLI")
             .map(|d| d.config_dir().join("config.json"))
             .unwrap_or_else(|| PathBuf::from("config.json"))
@@ -240,6 +251,16 @@ impl Config {
         }
         // 판 4: 클립보드 번역 단축키(hotkey) 항목을 없앴다. 읽을 때 무시되고 다시 쓸 때 빠진다. 긴 글 나누기(chunk_chars)를 더했다.
         // 판 5: 조각 사이 문맥(chunk_context_chars)을 더했다. 없으면 기본값 500으로 채워진다.
+        // 판 6: Antigravity를 띄워 두고 번역(session_cmd). 예전 기본 명령을 그대로 쓰던 경우만 채운다.
+        if self.config_version < 6 {
+            let d = Config::default();
+            let da = d.runners.iter().find(|r| r.id == "agy").unwrap();
+            if let Some(r) = self.runners.iter_mut().find(|r| r.id == "agy") {
+                if r.cmd == da.cmd && r.session_cmd.is_empty() {
+                    r.session_cmd = da.session_cmd.clone();
+                }
+            }
+        }
         self.config_version = CONFIG_VERSION;
     }
 
@@ -267,6 +288,22 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrate_v6_adds_agy_session_only_for_default_cmd() {
+        let mut c = Config::default();
+        c.config_version = 5;
+        c.runners[2].session_cmd.clear();
+        c.migrate();
+        assert!(!c.runners[2].session_cmd.is_empty());
+        // 사용자가 명령을 바꾼 경우는 그대로 둔다
+        let mut c = Config::default();
+        c.config_version = 5;
+        c.runners[2].session_cmd.clear();
+        c.runners[2].cmd.push("--my-flag".into());
+        c.migrate();
+        assert!(c.runners[2].session_cmd.is_empty());
+    }
 
     #[test]
     fn migrate_v3_moves_old_default_only() {

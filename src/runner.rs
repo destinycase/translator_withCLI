@@ -61,8 +61,12 @@ pub fn build_prompt(r: &Request) -> String {
 
 /// 명령의 자리를 채운다. 모델/추론 수준이 비어 있으면 그 옵션을 통째로 뺀다.
 pub fn expand_cmd(r: &Runner, prompt: &str, last: &str) -> Vec<String> {
+    expand_cmd_with(r, &r.cmd, prompt, last)
+}
+
+pub fn expand_cmd_with(r: &Runner, cmd: &[String], prompt: &str, last: &str) -> Vec<String> {
     let mut out = vec![];
-    for part in &r.cmd {
+    for part in cmd {
         match part.as_str() {
             "{model_args}" => {
                 if !r.model.is_empty() {
@@ -80,7 +84,7 @@ pub fn expand_cmd(r: &Runner, prompt: &str, last: &str) -> Vec<String> {
     out
 }
 
-fn command_for(program: &str, args: &[String]) -> Result<Command> {
+pub(crate) fn command_for(program: &str, args: &[String]) -> Result<Command> {
     // Windows에서 npm으로 깐 claude는 claude.cmd라서 which로 실제 파일을 찾는다.
     let path = which::which(program).with_context(|| format!("'{program}' 명령을 찾을 수 없습니다. CLI가 설치되어 PATH에 있는지 확인하세요."))?;
     let mut c = Command::new(path);
@@ -90,7 +94,7 @@ fn command_for(program: &str, args: &[String]) -> Result<Command> {
     Ok(c)
 }
 
-fn work_dir() -> PathBuf {
+pub(crate) fn work_dir() -> PathBuf {
     // CLI가 프로젝트 파일이나 설정을 읽지 않도록 빈 폴더에서 실행
     let d = std::env::temp_dir().join("translator_withCLI").join("cwd");
     let _ = std::fs::create_dir_all(&d);
@@ -112,12 +116,16 @@ impl Cancel {
         }
     }
 
+    pub(crate) fn set_pid(&self, pid: Option<u32>) {
+        *self.pid.lock().unwrap() = pid;
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
 }
 
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     #[cfg(windows)]
     {
         let _ = Command::new("taskkill")
@@ -155,11 +163,27 @@ fn wait_with_timeout(child: &mut Child, timeout: Duration) -> Result<std::proces
     }
 }
 
+/// 띄워 둔 CLI에서는 한 대화에 번역이 쌓이므로 앞 메시지를 따르지 않게 한다
+const SESSION_NOTE: &str = "Earlier messages in this conversation are unrelated requests. Do not use their content or style; follow only the instructions below.";
+
 pub fn translate(r: &Runner, req: &Request, timeout: Duration, cancel: &Cancel) -> Result<String> {
     if cancel.is_cancelled() {
         bail!("취소됨");
     }
     let prompt = build_prompt(req);
+    if !r.session_cmd.is_empty() {
+        // 띄워 둔 CLI로 먼저 해 보고, 취소가 아닌 실패면 보통 방식으로 한 번 더 한다
+        let p = format!("{SESSION_NOTE}\n{prompt}");
+        match crate::session::translate(r, &p, timeout, cancel) {
+            Ok(t) => return Ok(t),
+            Err(e) if cancel.is_cancelled() => return Err(e),
+            Err(e) => {
+                if std::env::var_os("TRANSLATOR_DEBUG").is_some() {
+                    eprintln!("  [띄워 두기 실패, 보통 방식으로] {e:#}");
+                }
+            }
+        }
+    }
     let last = std::env::temp_dir()
         .join("translator_withCLI")
         .join(format!("last-{}-{}.txt", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));

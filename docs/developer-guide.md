@@ -106,11 +106,21 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 
 eframe의 저장 기능(`persistence`)으로 창 위치·크기, egui 메모리(기록 패널 너비), `history_open`을 `window.ron`에 남깁니다. eframe은 **화면을 그릴 때만** 자동 저장(5초마다, `auto_save_interval`)을 하므로, 창을 옮기거나 크기를 바꾼 뒤, 또는 마우스를 놓은 뒤에는 5.5초 뒤에 한 번 더 그리게 해서 저장을 놓치지 않게 합니다. 정상으로 끝날 때도 저장합니다. `persistence_path`는 폴더가 아닌 **파일** 경로여야 합니다.
 
+### 띄워 두고 번역 (`src/session.rs`)
+
+CLI 설정에 `session_cmd`가 있으면(기본은 Antigravity만) 그 명령을 한 번 띄워 두고, 번역마다 표준 입력으로 `{"event":"user","message":{"content":"<요청문>"}}` 한 줄을 보낸 뒤 `{"event":"result",...}` 줄의 `response`를 결과로 씁니다. agy는 실행마다 로그인 확인·모델 목록 받기에 약 4초를 쓰므로 이것을 없애려는 것입니다.
+
+- 미리 띄우기: 화면이 1초에 한 번, 고른 CLI에 맞는 것이 없으면 띄웁니다. 번역 중(`BUSY`)에는 띄우지 않습니다. 모델을 바꾸면 명령이 달라지므로 새로 띄웁니다.
+- 새로 띄우기: 10번 번역(`MAX_TURNS`), 마지막 입력 토큰 4만(`MAX_INPUT_TOKENS`), 20분 쉼(`MAX_IDLE`). 한 대화에 번역이 쌓이면 말투가 굳고 보내는 양이 늘기 때문입니다. 요청문 앞에는 "앞 메시지와 상관없다"는 한 줄(`SESSION_NOTE`)을 붙입니다.
+- 실패하면(취소 제외) 보통 방식(`cmd`)으로 한 번 더 합니다. 취소하면 띄워 둔 것을 끝냅니다.
+- 끝낼 때 `session::shutdown()`. 갑자기 끝나도 남지 않게 Windows 작업 묶음(Job, 닫히면 안의 프로세스를 끝냄)에 넣습니다.
+- 설정 판 6에서 예전 기본 agy 명령을 그대로 쓰던 경우에만 `session_cmd`를 채웁니다. 비우면 예전 방식으로 돌아갑니다.
+
 ## 5. 빌드와 시험
 
 - 빌드: `cargo build --release` → `target\release\cli-translator.exe`. 릴리스 빌드는 콘솔 창이 없습니다.
 - 시험: `cargo test`. 긴 글 나누기(이어 붙이면 원문과 같음, 조각 길이, 문단 경계, 0이면 나누지 않음), 조각 번호와 앞 조각 문맥이 든 요청문, 문맥 끝부분 자르기, 번역 기록(더하기·바꾸기·넘침·다시 읽기·지우기, 임시 폴더에서), 자리 채우기, Antigravity의 추론 수준 빼기, Codex의 모델별 추론 수준 맞추기, 결과 정리, `VERSION`과 `Cargo.toml`의 버전 일치를 봅니다. AI CLI는 부르지 않습니다.
-- 실제 번역: 디버그 빌드로 `TRANSLATOR_RUNNER=<id>`(CLI), `TRANSLATOR_CHUNK=<글자 수>`(긴 글 나누기), `TRANSLATOR_CONTEXT=<글자 수>`(조각 사이 문맥) 환경 변수와 `--once "<글>"`을 주면, 설정 파일을 바꾸지 않고 그 CLI로 한 번 번역해 출력합니다.
+- 실제 번역: 디버그 빌드로 `TRANSLATOR_CONFIG_DIR=<임시 폴더>`(실제 설정·기록·창 상태 대신 그 폴더를 씀), `TRANSLATOR_DEBUG=1`(띄워 두기로 했는지, 입력 토큰), `TRANSLATOR_RUNNER=<id>`(CLI), `TRANSLATOR_CHUNK=<글자 수>`(긴 글 나누기), `TRANSLATOR_CONTEXT=<글자 수>`(조각 사이 문맥) 환경 변수와 `--once "<글>"`(여러 문장을 `|`로 나누면 차례로 번역하고 하나마다 걸린 시간을 적음)을 주면, 설정 파일을 바꾸지 않고 그 CLI로 한 번 번역해 출력합니다.
 - 설치된 Rust가 1.93이어서 egui는 0.33을 씁니다(0.38은 1.95 이상 필요). `.cargo/config.toml`의 설정으로 다른 의존성도 이 Rust에 맞는 버전을 고릅니다.
 
 ## 6. 알려진 제약

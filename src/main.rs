@@ -6,6 +6,7 @@ mod history;
 mod hotkey;
 mod lang;
 mod runner;
+mod session;
 mod tray;
 mod window;
 
@@ -13,7 +14,8 @@ fn main() -> eframe::Result<()> {
     // 시험용: cli-translator --once "Hello"  → 콘솔에 번역 결과
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--once") {
-        let text = args[2..].join(" ");
+        // 문장을 "|"로 나누면 차례로 번역하고 하나마다 걸린 시간을 적는다 (띄워 두기 시험용)
+        let texts: Vec<String> = args[2..].join(" ").split('|').map(|t| t.trim().to_string()).collect();
         let mut cfg = config::Config::load();
         if let Ok(id) = std::env::var("TRANSLATOR_RUNNER") {
             cfg.active_runner = id;
@@ -25,6 +27,8 @@ fn main() -> eframe::Result<()> {
             cfg.chunk_context_chars = n;
         }
         let det = lang::Detector::new();
+        for text in texts {
+        let started = std::time::Instant::now();
         let d = det.detect(&text);
         let src = d.as_ref().filter(|d| d.confidence >= lang::SURE).map(|d| d.code);
         let tgt = lang::auto_target(src.unwrap_or(""), &cfg.primary_lang, &cfg.secondary_lang);
@@ -43,6 +47,9 @@ fn main() -> eframe::Result<()> {
             Ok(t) => println!("{t}"),
             Err(e) => eprintln!("오류: {e:#}"),
         }
+        eprintln!("  {:.1}초", started.elapsed().as_secs_f32());
+        }
+        session::shutdown();
         return Ok(());
     }
 
