@@ -10,6 +10,9 @@ fn icon() -> Icon {
     Icon::from_rgba(include_bytes!("../assets/icon/icon-32.rgba").to_vec(), 32, 32).expect("tray icon")
 }
 
+/// 정상 끝내기(on_exit)가 시작됐는지. 시작했으면 강제 끝내기가 저장을 자르지 않게 기다린다
+pub static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub struct Tray {
     _icon: TrayIcon,
 }
@@ -55,6 +58,10 @@ pub fn create(tx: Sender<Trigger>, wake: impl Fn() + Send + Sync + Clone + 'stat
                 // 화면이 숨어 있어 신호를 못 받을 때를 대비한 끝내기
                 std::thread::spawn(|| {
                     std::thread::sleep(std::time::Duration::from_millis(1500));
+                    if EXITING.load(std::sync::atomic::Ordering::SeqCst) {
+                        // 정상으로 끝나는 중: 설정·창 상태를 다 쓸 시간을 더 준다
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                    }
                     crate::session::shutdown();
                     std::process::exit(0);
                 });

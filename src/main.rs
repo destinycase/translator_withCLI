@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod autostart;
 mod config;
 mod history;
 mod hotkey;
@@ -55,7 +56,8 @@ fn main() -> eframe::Result<()> {
     }
 
     // 이미 실행 중이면 그 창을 불러오고 끝낸다
-    if !single::acquire() {
+    let hidden = args.iter().any(|a| a == autostart::HIDDEN_ARG);
+    if !single::acquire(!hidden) {
         return Ok(());
     }
 

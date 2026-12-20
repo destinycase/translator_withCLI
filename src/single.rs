@@ -17,7 +17,7 @@ const EVENT: &str = "Local\\translator_withCLI.show";
 
 /// 첫 실행이면 참. 이미 실행 중이면 그 창을 불러오라고 알리고 거짓.
 /// 뮤텍스 핸들은 프로그램이 끝날 때까지 열어 둔다(닫히면 다음 실행이 첫 실행이 된다).
-pub fn acquire() -> bool {
+pub fn acquire(show_existing: bool) -> bool {
     #[cfg(windows)]
     unsafe {
         let m = CreateMutexW(std::ptr::null(), 0, wide(MUTEX).as_ptr());
@@ -25,6 +25,11 @@ pub fn acquire() -> bool {
             return true; // 알 수 없으면 막지 않는다
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            if !show_existing {
+                // 자동 실행(--hidden)으로 또 뜬 경우: 있는 창을 띄우지 않고 조용히 끝난다
+                CloseHandle(m);
+                return false;
+            }
             // 방금 사용자가 띄운 이 프로그램이 앞 창이므로, 먼저 뜬 프로그램이 창을 앞으로 가져올 수 있게 허락한다
             windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
             let e = OpenEventW(EVENT_MODIFY_STATE, 0, wide(EVENT).as_ptr());

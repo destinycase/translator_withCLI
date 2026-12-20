@@ -6,7 +6,7 @@
 
 use crate::config::Runner;
 use crate::runner::{self, Cancel};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
@@ -27,6 +27,7 @@ struct Session {
     lines: Receiver<String>,
     turns: usize,
     last_used: Instant,
+    started: Instant,
     #[cfg(windows)]
     _job: Job,
 }
@@ -55,20 +56,39 @@ impl Session {
                 }
             }
         });
-        Ok(Self { key, child, stdin, lines, turns: 0, last_used: Instant::now(), #[cfg(windows)] _job: job })
+        Ok(Self { key, child, stdin, lines, turns: 0, last_used: Instant::now(), started: Instant::now(), #[cfg(windows)] _job: job })
     }
 
     fn alive(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    fn kill(mut self) {
-        runner::kill_tree(self.child.id());
-        let _ = self.child.wait();
+    /// 끝낸다. taskkill을 기다리지 않도록 다른 스레드에서 한다(화면 스레드에서 불려도 멈추지 않게).
+    fn kill(self) {
+        std::thread::spawn(move || {
+            let mut s = self;
+            runner::kill_tree(s.child.id());
+            let _ = s.child.wait();
+        });
     }
 }
 
 static POOL: Mutex<Option<Session>> = Mutex::new(None);
+/// 미리 띄운 것이 곧바로 끝나거나 띄우지 못한 명령과 그 시각. 한동안 다시 띄우지 않는다
+/// (로그인이 풀렸거나 모델 이름이 틀린 경우 1초마다 다시 띄우지 않게).
+static FAILED: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
+/// 띄운 지 이 안에 끝나면 실패로 본다
+const EARLY_EXIT: Duration = Duration::from_secs(30);
+/// 실패한 명령을 다시 띄우기까지 기다리는 시간
+pub const RETRY_AFTER: Duration = Duration::from_secs(60);
+
+fn failed_recently(key: &[String]) -> bool {
+    matches!(&*FAILED.lock().unwrap(), Some((k, t)) if k == key && t.elapsed() < RETRY_AFTER)
+}
+
+fn mark_failed(key: Vec<String>) {
+    *FAILED.lock().unwrap() = Some((key, Instant::now()));
+}
 /// 번역 중에는 세션이 POOL 밖에 있으므로, 그동안 미리 띄우기가 하나 더 띄우지 않게 한다
 static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -98,13 +118,21 @@ pub fn prewarm(r: &Runner) {
     let key = runner::expand_cmd_with(r, &r.session_cmd, "", "");
     let Ok(mut pool) = POOL.try_lock() else { return };
     if let Some(s) = pool.as_mut() {
-        if s.key == key && s.alive() && s.last_used.elapsed() < MAX_IDLE {
+        let alive = s.alive();
+        if s.key == key && alive && s.last_used.elapsed() < MAX_IDLE {
             return;
+        }
+        if !alive && s.turns == 0 && s.started.elapsed() < EARLY_EXIT {
+            mark_failed(s.key.clone());
         }
         pool.take().unwrap().kill();
     }
-    if let Ok(s) = Session::spawn(r) {
-        *pool = Some(s);
+    if failed_recently(&key) {
+        return;
+    }
+    match Session::spawn(r) {
+        Ok(s) => *pool = Some(s),
+        Err(_) => mark_failed(key),
     }
 }
 
@@ -117,32 +145,46 @@ pub fn shutdown() {
     }
 }
 
-/// 띄워 둔 CLI로 한 번 번역한다. 실패하면 Err (부르는 쪽이 보통 방식으로 다시 한다).
-pub fn translate(r: &Runner, prompt: &str, timeout: Duration, cancel: &Cancel) -> Result<String> {
+/// 띄워 둔 CLI로 한 번 번역한다. 실패하면 Err((오류, 보통 방식으로 다시 해 볼 만한지)).
+/// 취소·시간 초과는 다시 하지 않는다(다시 하면 기다림이 두 배가 된다).
+pub fn translate(r: &Runner, prompt: &str, timeout: Duration, cancel: &Cancel) -> std::result::Result<String, (anyhow::Error, bool)> {
+    translate_inner(r, prompt, timeout, cancel)
+}
+
+fn retry(e: anyhow::Error) -> (anyhow::Error, bool) {
+    (e, true)
+}
+fn no_retry(e: anyhow::Error) -> (anyhow::Error, bool) {
+    (e, false)
+}
+
+fn translate_inner(r: &Runner, prompt: &str, timeout: Duration, cancel: &Cancel) -> std::result::Result<String, (anyhow::Error, bool)> {
     BUSY.store(true, std::sync::atomic::Ordering::SeqCst);
     let _busy = BusyGuard;
     let mut s = match take_ready(r) {
         Some(s) => s,
-        None => Session::spawn(r)?,
+        None => Session::spawn(r).map_err(retry)?,
     };
+    // 앞 번역 뒤에 늦게 온 줄이 이번 답으로 읽히지 않게 비운다
+    while s.lines.try_recv().is_ok() {}
     cancel.set_pid(Some(s.child.id()));
     let msg = serde_json::json!({"event": "user", "message": {"content": prompt}});
     if writeln!(s.stdin, "{msg}").and_then(|_| s.stdin.flush()).is_err() {
         cancel.set_pid(None);
         s.kill();
-        bail!("띄워 둔 CLI에 보내지 못했습니다");
+        return Err(retry(anyhow::anyhow!("띄워 둔 CLI에 보내지 못했습니다")));
     }
     let start = Instant::now();
     let result = loop {
         if cancel.is_cancelled() {
             cancel.set_pid(None);
             s.kill();
-            bail!("취소됨");
+            return Err(no_retry(anyhow::anyhow!("취소됨")));
         }
         if start.elapsed() > timeout {
             cancel.set_pid(None);
             s.kill();
-            bail!("시간 초과 ({}초)", timeout.as_secs());
+            return Err(no_retry(anyhow::anyhow!("시간 초과 ({}초)", timeout.as_secs())));
         }
         match s.lines.recv_timeout(Duration::from_millis(100)) {
             Ok(l) => {
@@ -155,10 +197,10 @@ pub fn translate(r: &Runner, prompt: &str, timeout: Duration, cancel: &Cancel) -
             Err(RecvTimeoutError::Disconnected) => {
                 cancel.set_pid(None);
                 if cancel.is_cancelled() {
-                    bail!("취소됨");
+                    return Err(no_retry(anyhow::anyhow!("취소됨")));
                 }
                 s.kill();
-                bail!("띄워 둔 CLI가 끝났습니다");
+                return Err(retry(anyhow::anyhow!("띄워 둔 CLI가 끝났습니다")));
             }
         }
     };
@@ -167,7 +209,7 @@ pub fn translate(r: &Runner, prompt: &str, timeout: Duration, cancel: &Cancel) -
     if result["status"] != "SUCCESS" || text.trim().is_empty() {
         let err = result["error"].as_str().unwrap_or_default().to_string();
         s.kill();
-        bail!("{} 실패: {}", r.name, err);
+        return Err(retry(anyhow::anyhow!("{} 실패: {}", r.name, err)));
     }
     if std::env::var_os("TRANSLATOR_DEBUG").is_some() {
         eprintln!("  [띄워 두기] {}번째, 입력 토큰 {}, 답 {:.1}초", s.turns + 1, result["usage"]["input_tokens"], start.elapsed().as_secs_f32());

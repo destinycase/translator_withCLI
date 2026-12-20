@@ -110,7 +110,21 @@ pub struct Config {
     pub chunk_context_chars: usize,
 }
 
-pub const CONFIG_VERSION: u32 = 6;
+static LOAD_WARNING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub const CONFIG_VERSION: u32 = 7;
+
+/// Antigravity가 번역 중에 명령 실행·파일 읽고 쓰기·MCP·웹 도구를 쓰지 못하게 하는 이번 실행만의 설정.
+/// (`--mode plan`, `--sandbox`로는 막히지 않았다. 사용자의 agy 설정 파일에는 저장되지 않는다.)
+pub const AGY_DENY: &str = r#"{"permissions":{"deny":["command(*)","write_file(*)","read_file(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)"]}}"#;
+
+/// 판 6까지의 기본 agy 명령 (판 7 이전 단계에서 비교용)
+fn agy_cmd_v6() -> Vec<String> {
+    s(&["agy", "{model_args}", "--output-format", "text", "--disable-slash-commands", "--print-timeout", "5m", "-p={prompt}"])
+}
+fn agy_session_v6() -> Vec<String> {
+    s(&["agy", "{model_args}", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "-p="])
+}
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
@@ -167,7 +181,7 @@ impl Default for Config {
             name: "Antigravity".into(),
             cmd: s(&[
                 "agy", "{model_args}", "--output-format", "text", "--disable-slash-commands",
-                "--print-timeout", "5m", "-p={prompt}",
+                "--settings", AGY_DENY, "--print-timeout", "5m", "-p={prompt}",
             ]),
             stdin: false,
             model: "gemini-4-neon-low".into(),
@@ -181,7 +195,7 @@ impl Default for Config {
             models_cmd: s(&["agy", "models"]),
             session_cmd: s(&[
                 "agy", "{model_args}", "--input-format", "stream-json", "--output-format", "stream-json",
-                "--disable-slash-commands", "-p=",
+                "--disable-slash-commands", "--settings", AGY_DENY, "-p=",
             ]),
             note: "추론 수준은 모델 이름에 들어 있다(…-low, …-high). --effort를 따로 주지 않는다.".into(),
             ..Default::default()
@@ -207,6 +221,11 @@ impl Default for Config {
 }
 
 impl Config {
+    /// 시작할 때 설정을 읽다 생긴 문제 (화면이 한 번 꺼내 보인다)
+    pub fn take_load_warning() -> Option<String> {
+        LOAD_WARNING.lock().unwrap().take()
+    }
+
     pub fn path() -> PathBuf {
         // 시험용: 실제 설정·기록·창 상태 파일 대신 다른 폴더를 쓴다
         if let Some(d) = std::env::var_os("TRANSLATOR_CONFIG_DIR") {
@@ -219,7 +238,19 @@ impl Config {
 
     pub fn load() -> Self {
         let p = Self::path();
-        match std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str::<Config>(&t).ok()) {
+        let text = std::fs::read_to_string(&p).ok();
+        let parsed = text.as_deref().map(serde_json::from_str::<Config>);
+        if let Some(Err(e)) = &parsed {
+            // 깨진 설정 파일: 덮어쓰기 전에 그대로 남겨 두고, 화면에 알린다
+            let keep = p.with_extension(format!("json.broken-{}.bak", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+            let _ = std::fs::copy(&p, &keep);
+            *LOAD_WARNING.lock().unwrap() = Some(format!(
+                "설정 파일을 읽지 못해 기본 설정으로 시작했습니다({e}). 원래 파일은 {}에 남겼습니다.",
+                keep.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+            ));
+        }
+        let first_run = text.is_none();
+        match parsed.and_then(|r| r.ok()) {
             Some(mut c) => {
                 let changed = c.config_version < CONFIG_VERSION;
                 c.migrate();
@@ -237,9 +268,11 @@ impl Config {
                 c
             }
             None => {
-                // 처음 실행: 설치된 CLI 가운데 하나를 고른다
+                // 처음 실행이면 설치된 CLI 가운데 하나를 고른다
                 let mut c = Config::default();
-                c.pick_first_runner(|r| r.installed());
+                if first_run {
+                    c.pick_first_runner(|r| r.installed());
+                }
                 c.save();
                 c
             }
@@ -274,9 +307,22 @@ impl Config {
         // 판 6: Antigravity를 띄워 두고 번역(session_cmd). 예전 기본 명령을 그대로 쓰던 경우만 채운다.
         if self.config_version < 6 {
             let d = Config::default();
+            let _ = d;
+            if let Some(r) = self.runners.iter_mut().find(|r| r.id == "agy") {
+                if r.cmd == agy_cmd_v6() && r.session_cmd.is_empty() {
+                    r.session_cmd = agy_session_v6();
+                }
+            }
+        }
+        // 판 7: Antigravity에 도구 막기(--settings AGY_DENY)를 더했다. 예전 기본 명령을 그대로 쓰던 경우만 바꾼다.
+        if self.config_version < 7 {
+            let d = Config::default();
             let da = d.runners.iter().find(|r| r.id == "agy").unwrap();
             if let Some(r) = self.runners.iter_mut().find(|r| r.id == "agy") {
-                if r.cmd == da.cmd && r.session_cmd.is_empty() {
+                if r.cmd == agy_cmd_v6() {
+                    r.cmd = da.cmd.clone();
+                }
+                if r.session_cmd == agy_session_v6() {
                     r.session_cmd = da.session_cmd.clone();
                 }
             }
@@ -290,7 +336,11 @@ impl Config {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Ok(t) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(p, t);
+            // 쓰는 도중 끊겨도 파일이 깨지지 않게 임시 파일에 쓴 뒤 바꿔 넣는다
+            let tmp = p.with_extension("json.part");
+            if std::fs::write(&tmp, t).is_ok() {
+                let _ = std::fs::rename(&tmp, &p);
+            }
         }
     }
 
@@ -310,6 +360,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn migrate_v7_adds_agy_deny_to_old_default_only() {
+        let mut c = Config::default();
+        c.config_version = 6;
+        c.runners[2].cmd = agy_cmd_v6();
+        c.runners[2].session_cmd = agy_session_v6();
+        c.migrate();
+        assert!(c.runners[2].cmd.iter().any(|a| a == AGY_DENY));
+        assert!(c.runners[2].session_cmd.iter().any(|a| a == AGY_DENY));
+        let mut c = Config::default();
+        c.config_version = 6;
+        c.runners[2].cmd = vec!["agy".into(), "-p={prompt}".into()];
+        c.migrate();
+        assert_eq!(c.runners[2].cmd, vec!["agy".to_string(), "-p={prompt}".to_string()]);
+    }
+
+    #[test]
     fn first_runner_order() {
         let pick = |have: &[&str]| {
             let mut c = Config::default();
@@ -326,12 +392,14 @@ mod tests {
     fn migrate_v6_adds_agy_session_only_for_default_cmd() {
         let mut c = Config::default();
         c.config_version = 5;
+        c.runners[2].cmd = agy_cmd_v6();
         c.runners[2].session_cmd.clear();
         c.migrate();
-        assert!(!c.runners[2].session_cmd.is_empty());
+        assert!(c.runners[2].session_cmd.iter().any(|a| a == AGY_DENY));
         // 사용자가 명령을 바꾼 경우는 그대로 둔다
         let mut c = Config::default();
         c.config_version = 5;
+        c.runners[2].cmd = agy_cmd_v6();
         c.runners[2].session_cmd.clear();
         c.runners[2].cmd.push("--my-flag".into());
         c.migrate();

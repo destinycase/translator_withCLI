@@ -33,7 +33,10 @@
 | 언어 인식 (`src/lang.rs`) | 지원 언어 목록, 자동 감지, 대상 언어 결정 | 언어를 더하면 `Cargo.toml`의 `lingua` 기능 목록도 더한다 |
 | 실행기 (`src/runner.rs`) | 요청문, 자리 채우기, 프로세스 실행·취소·시간 제한, 결과 정리, 모델 목록 받기 | `cargo test`와 CLI 셋 모두 `--once`로 실제 번역 |
 | 단축키 (`src/hotkey.rs`) | `Ctrl+C` 두 번 감지(키 상태를 15ms마다 살핀다. 훅을 걸지 않아 다른 프로그램의 `Ctrl+C`를 막지 않는다) | 다른 프로그램에서 두 번 눌러 번역되는지 |
-| 트레이 (`src/tray.rs`) | 트레이 아이콘(`assets/icon/icon-32.rgba`)과 메뉴. 메뉴·아이콘 이벤트는 화면 스레드 밖에서 오므로 창은 Win32로 바로 띄우고 신호를 보낸다. **끝내기**는 신호를 보낸 뒤 1.5초 안에 끝나지 않으면 프로세스를 끝낸다 | 트레이 메뉴 넷과 아이콘 누르기 |
+| 띄워 두기 (`src/session.rs`) | 띄워 둔 CLI 하나와 미리 띄우기·새로 띄우기·끝내기 | `TRANSLATOR_DEBUG=1`로 `--once` |
+| 하나만 실행 (`src/single.rs`) | 이름 붙은 뮤텍스·이벤트로 둘째 실행을 막고 첫 창을 부름 | 두 번 실행 |
+| 자동 실행 (`src/autostart.rs`) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`의 `translator_withCLI` 값 쓰기·지우기. 값은 `"<exe>" --hidden` | 설정 창에서 켜고 끄기, `--hidden` 실행 |
+| 트레이 (`src/tray.rs`) | 트레이 아이콘(`assets/icon/icon-32.rgba`)과 메뉴. 메뉴·아이콘 이벤트는 화면 스레드 밖에서 오므로 창은 Win32로 바로 띄우고 신호를 보낸다. **끝내기**는 신호를 보낸 뒤 1.5초 안에 끝나지 않으면 프로세스를 끝낸다(정상 끝내기가 시작됐으면 5초 더 기다린다) | 트레이 메뉴 넷과 아이콘 누르기 |
 | 창 다루기 (`src/window.rs`) | 창 핸들을 나눠 갖고 Win32로 보이기·숨기기. 숨긴 창은 egui가 다시 그리지 않으므로 egui 명령 대신 이것을 쓴다 | 숨긴 뒤 `Ctrl+C` 두 번·트레이로 다시 나오는지 |
 | 기록 (`src/history.rs`) | `history.jsonl` 읽기·쓰기, 같은 글의 마지막 기록 바꾸기, 남길 수 넘으면 오래된 것 지우기, 시작할 때 `history_days`일보다 오래된 것 지우기(시각을 읽지 못한 기록은 남김). 쓸 때는 `.part`에 쓴 뒤 바꿔 넣는다 | `cargo test`, 기록 패널 |
 | 진입점 (`src/main.rs`) | 창 띄우기(창 상태 저장 켜기: `persist_window`, `persistence_path` = `window.ron`), 한 번 번역(`--once`), 버전 일치 시험 | |
@@ -75,7 +78,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 
 | 항목 | 뜻 |
 | --- | --- |
-| `config_version` | 설정 판 번호. 기본값에 항목을 더하거나 바꾸면 올립니다. 파일의 번호가 낮으면 프로그램이 `Config::migrate`의 단계대로 고치고, 고치기 전의 파일을 `config.json.before-v<번호>.bak`으로 남긴 뒤 다시 씁니다. 판 3: Claude 모델이 예전 기본값 `claude-haiku-5-5`이면 `claude-sonnet-5-5`로. 판 4: `hotkey` 항목을 없앰(읽을 때 무시, 다시 쓸 때 빠짐), `chunk_chars`를 더함. 판 5: `chunk_context_chars`를 더함 |
+| `config_version` | 설정 판 번호. 기본값에 항목을 더하거나 바꾸면 올립니다. 파일의 번호가 낮으면 프로그램이 `Config::migrate`의 단계대로 고치고, 고치기 전의 파일을 `config.json.before-v<번호>.bak`으로 남긴 뒤 다시 씁니다. 판 3: Claude 모델이 예전 기본값 `claude-haiku-5-5`이면 `claude-sonnet-5-5`로. 판 4: `hotkey` 항목을 없앰(읽을 때 무시, 다시 쓸 때 빠짐), `chunk_chars`를 더함. 판 5: `chunk_context_chars`를 더함. 판 6: 예전 기본 agy 명령이면 `session_cmd`를 채움. 판 7: 예전 기본 agy 명령·`session_cmd`에 `--settings AGY_DENY`(도구 거부 규칙)를 더함. 설정 파일이 깨져 읽지 못하면 `config.json.broken-<시각>.bak`으로 남긴 뒤 기본값으로 시작하고 화면에 알립니다. 저장은 `.part`에 쓴 뒤 바꿔 넣습니다 |
 | `active_runner` | 고른 CLI의 `id` |
 | `close_to_tray` | 창을 닫으면 트레이로 숨김 |
 | `history_max` | 남길 번역 기록 수(0이면 남기지 않음) |
@@ -101,6 +104,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 | `effort`, `effort_args`, `efforts`, `efforts_by_model` | 추론 수준. 고른 값, 옵션, 고를 수 있는 값, 모델별 값. 고를 값이 없으면(Antigravity) 옵션을 뺍니다 |
 | `env` | 실행할 때 더할 환경 변수 |
 | `note` | 사람이 읽는 메모 |
+| `session_cmd` | 띄워 두기 명령(stream-json). 비어 있으면 번역마다 `cmd`를 새로 실행. 기본은 Antigravity만 |
 
 ### 창 상태 저장
 
@@ -119,6 +123,9 @@ eframe의 저장 기능(`persistence`)으로 창 위치·크기, egui 메모리(
 CLI 설정에 `session_cmd`가 있으면(기본은 Antigravity만) 그 명령을 한 번 띄워 두고, 번역마다 표준 입력으로 `{"event":"user","message":{"content":"<요청문>"}}` 한 줄을 보낸 뒤 `{"event":"result",...}` 줄의 `response`를 결과로 씁니다. agy는 실행마다 로그인 확인·모델 목록 받기에 약 4초를 쓰므로 이것을 없애려는 것입니다.
 
 - 미리 띄우기: 화면이 1초에 한 번, 고른 CLI에 맞는 것이 없으면 띄웁니다. 번역 중(`BUSY`)에는 띄우지 않습니다. 모델을 바꾸면 명령이 달라지므로 새로 띄웁니다.
+- 도구 막기: `--settings AGY_DENY`의 거부 규칙(`command(*)`, `write_file(*)`, `read_file(*)`, `mcp(*)`, `read_url(*)`, `execute_url(*)`, `download_url(*)`). 이번 실행에만 적용되고 agy 설정 파일에 저장되지 않습니다. 시험: 이 규칙으로 파일 만들기·셸 명령·파일 읽기가 모두 거부되고 번역은 됩니다.
+- 실패 쉬기: 띄운 지 30초 안에 끝났거나 띄우지 못한 명령은 60초(`RETRY_AFTER`) 동안 다시 띄우지 않습니다. 끝내기(`taskkill`)는 다른 스레드에서 합니다.
+- 다시 하기: 시간 초과·취소는 보통 방식으로 다시 하지 않습니다. 보내기 전에 앞 번역 뒤에 남은 줄을 비웁니다.
 - 새로 띄우기: 10번 번역(`MAX_TURNS`), 마지막 입력 토큰 4만(`MAX_INPUT_TOKENS`), 20분 쉼(`MAX_IDLE`). 한 대화에 번역이 쌓이면 말투가 굳고 보내는 양이 늘기 때문입니다. 요청문 앞에는 "앞 메시지와 상관없다"는 한 줄(`SESSION_NOTE`)을 붙입니다.
 - 실패하면(취소 제외) 보통 방식(`cmd`)으로 한 번 더 합니다. 취소하면 띄워 둔 것을 끝냅니다.
 - 끝낼 때 `session::shutdown()`. 갑자기 끝나도 남지 않게 Windows 작업 묶음(Job, 닫히면 안의 프로세스를 끝냄)에 넣습니다.
@@ -128,7 +135,7 @@ CLI 설정에 `session_cmd`가 있으면(기본은 Antigravity만) 그 명령을
 
 - 빌드: `cargo build --release` → `target\release\cli-translator.exe`. 릴리스 빌드는 콘솔 창이 없습니다.
 - 시험: `cargo test`. 긴 글 나누기(이어 붙이면 원문과 같음, 조각 길이, 문단 경계, 0이면 나누지 않음), 조각 번호와 앞 조각 문맥이 든 요청문, 문맥 끝부분 자르기, 번역 기록(더하기·바꾸기·넘침·다시 읽기·지우기, 임시 폴더에서), 자리 채우기, Antigravity의 추론 수준 빼기, Codex의 모델별 추론 수준 맞추기, 결과 정리, `VERSION`과 `Cargo.toml`의 버전 일치를 봅니다. AI CLI는 부르지 않습니다.
-- 실제 번역: 디버그 빌드로 `TRANSLATOR_CONFIG_DIR=<임시 폴더>`(실제 설정·기록·창 상태 대신 그 폴더를 씀), `TRANSLATOR_DEBUG=1`(띄워 두기로 했는지, 입력 토큰), `TRANSLATOR_RUNNER=<id>`(CLI), `TRANSLATOR_CHUNK=<글자 수>`(긴 글 나누기), `TRANSLATOR_CONTEXT=<글자 수>`(조각 사이 문맥) 환경 변수와 `--once "<글>"`(여러 문장을 `|`로 나누면 차례로 번역하고 하나마다 걸린 시간을 적음)을 주면, 설정 파일을 바꾸지 않고 그 CLI로 한 번 번역해 출력합니다.
+- 실제 번역: 디버그 빌드로 `TRANSLATOR_CONFIG_DIR=<임시 폴더>`(실제 설정·기록·창 상태 대신 그 폴더를 씀), `TRANSLATOR_DEBUG=1`(띄워 두기로 했는지, 입력 토큰), `TRANSLATOR_RUNNER=<id>`(CLI), `TRANSLATOR_CHUNK=<글자 수>`(긴 글 나누기), `TRANSLATOR_CONTEXT=<글자 수>`(조각 사이 문맥) 환경 변수와 `--once "<글>"`(여러 문장을 `|`로 나누면 차례로 번역하고 하나마다 걸린 시간을 적음)을 주면 그 CLI로 번역해 출력합니다. 설정 판이 낮으면 읽으면서 올려 저장하므로, 실제 설정을 건드리지 않으려면 `TRANSLATOR_CONFIG_DIR`을 함께 씁니다.
 - 설치된 Rust가 1.93이어서 egui는 0.33을 씁니다(0.38은 1.95 이상 필요). `.cargo/config.toml`의 설정으로 다른 의존성도 이 Rust에 맞는 버전을 고릅니다.
 
 ## 6. 알려진 제약

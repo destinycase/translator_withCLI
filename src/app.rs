@@ -56,10 +56,16 @@ pub struct App {
     pending: Option<history::Entry>,
     quitting: bool,
     hwnd_set: bool,
-    /// 마지막으로 본 창 위치·크기. 바뀌면 자동 저장이 돌도록 한 번 더 그린다
     /// CLI마다 이 PC에서 찾았는지 (시작할 때, 그리고 CLI를 고를 때 다시 찾는다)
     installed: std::collections::HashMap<String, bool>,
+    /// --hidden으로 떴으면 첫 화면에서 창을 숨긴다
+    start_hidden: bool,
+    /// 프로그램이 뜬 시각
+    launched: Instant,
+    /// 설정의 'Windows 시작 때 자동 실행' (시작 프로그램 목록에서 읽은 값)
+    autostart: bool,
     last_prewarm: Instant,
+    /// 마지막으로 본 창 위치·크기. 바뀌면 자동 저장이 돌도록 한 번 더 그린다
     last_rect: Option<egui::Rect>,
     _tray: Option<crate::tray::Tray>,
 }
@@ -103,7 +109,9 @@ impl App {
         let double_copy = DoubleCopy::start(trig_tx, move || ctx.request_repaint(), cfg.double_copy, cfg.double_copy_ms);
         let tray_err = tray.as_ref().err().map(|e| format!("트레이 아이콘을 만들지 못했습니다: {e}"));
         let mut history = History::load();
-        history.trim(cfg.history_max.max(1));
+        if cfg.history_max > 0 {
+            history.trim(cfg.history_max);
+        }
         history.prune_older_than(cfg.history_days, chrono::Local::now().naive_local());
 
         let mut app = Self {
@@ -141,11 +149,18 @@ impl App {
             quitting: false,
             hwnd_set: false,
             last_rect: None,
+            launched: Instant::now(),
+            start_hidden: std::env::args().any(|a| a == crate::autostart::HIDDEN_ARG) && tray.is_ok(),
+            autostart: crate::autostart::is_enabled(),
             _tray: tray.ok(),
         };
         if let Some(e) = tray_err {
             app.set_error(&e);
         }
+        if let Some(w) = Config::take_load_warning() {
+            app.set_error(&w);
+        }
+        crate::autostart::refresh_path();
         app.installed = app.cfg.runners.iter().map(|r| (r.id.clone(), r.installed())).collect();
         app
     }
@@ -317,7 +332,8 @@ impl App {
                         if !by_model.is_empty() {
                             rn.efforts_by_model = by_model;
                         }
-                        if !rn.models.contains(&rn.model) {
+                        // "(기본 모델)"(빈 값)을 고른 경우는 그대로 둔다
+                        if !rn.model.is_empty() && !rn.models.contains(&rn.model) {
                             rn.model = rn.models[0].clone();
                         }
                         rn.fix_effort();
@@ -604,6 +620,15 @@ impl App {
                 save |= ui.add(egui::DragValue::new(&mut self.cfg.timeout_secs).range(10..=600)).changed();
                 ui.end_row();
 
+                ui.label("Windows 시작 때");
+                if ui.checkbox(&mut self.autostart, "자동 실행 (트레이에서 시작)").on_hover_text("이 PC에 로그인하면 창 없이 트레이에서 시작합니다").changed() {
+                    if let Err(e) = crate::autostart::set(self.autostart) {
+                        self.autostart = crate::autostart::is_enabled();
+                        self.set_error(&e);
+                    }
+                }
+                ui.end_row();
+
                 ui.label("창을 닫으면");
                 save |= ui.checkbox(&mut self.cfg.close_to_tray, "끝내지 않고 트레이로 숨김").changed();
                 ui.end_row();
@@ -656,6 +681,15 @@ impl eframe::App for App {
                     crate::window::set_hwnd(w.hwnd.get());
                     self.hwnd_set = true;
                 }
+            }
+        }
+        // 자동 실행(--hidden): eframe은 첫 화면을 그린 뒤 창을 보이므로, 그 뒤에 숨겨 트레이에만 둔다
+        if self.start_hidden && self.hwnd_set {
+            if self.launched.elapsed() > Duration::from_millis(400) {
+                crate::window::hide();
+                self.start_hidden = false;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
         // 고른 CLI가 띄워 두기를 쓰면 미리 띄운다(1초에 한 번만 확인)
@@ -795,6 +829,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::tray::EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
         self.cancel.kill();
         crate::session::shutdown();
         self.cfg.save();

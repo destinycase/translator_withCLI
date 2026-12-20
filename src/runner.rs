@@ -112,7 +112,8 @@ impl Cancel {
     pub fn kill(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
         if let Some(pid) = self.pid.lock().unwrap().take() {
-            kill_tree(pid);
+            // 화면 스레드에서 불리므로 taskkill을 기다리지 않는다
+            std::thread::spawn(move || kill_tree(pid));
         }
     }
 
@@ -176,8 +177,9 @@ pub fn translate(r: &Runner, req: &Request, timeout: Duration, cancel: &Cancel) 
         let p = format!("{SESSION_NOTE}\n{prompt}");
         match crate::session::translate(r, &p, timeout, cancel) {
             Ok(t) => return Ok(t),
-            Err(e) if cancel.is_cancelled() => return Err(e),
-            Err(e) => {
+            Err((e, _)) if cancel.is_cancelled() => return Err(e),
+            Err((e, false)) => return Err(e),
+            Err((e, true)) => {
                 if std::env::var_os("TRANSLATOR_DEBUG").is_some() {
                     eprintln!("  [띄워 두기 실패, 보통 방식으로] {e:#}");
                 }
@@ -189,6 +191,14 @@ pub fn translate(r: &Runner, req: &Request, timeout: Duration, cancel: &Cancel) 
         .join(format!("last-{}-{}.txt", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
     let last_s = last.to_string_lossy().to_string();
     let _ = std::fs::remove_file(&last);
+    // 실패·취소·시간 초과에도 번역이 담긴 결과 파일이 남지 않게 끝날 때 지운다
+    struct RemoveOnDrop(PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _guard = RemoveOnDrop(last.clone());
     let full = expand_cmd(r, &prompt, &last_s);
     let (program, args) = full.split_first().ok_or_else(|| anyhow!("실행 명령이 비어 있습니다"))?;
 
@@ -379,11 +389,17 @@ pub fn clean(s: &str) -> String {
 /// 모델 목록을 받아 온다. (모델 이름들, 모델별 추론 수준)
 pub fn fetch_models(r: &Runner) -> Result<(Vec<String>, std::collections::BTreeMap<String, Vec<String>>)> {
     let (program, args) = r.models_cmd.split_first().ok_or_else(|| anyhow!("이 CLI에는 모델 목록 명령이 없습니다"))?;
-    let out = command_for(program, args)?
+    let mut child = command_for(program, args)?
         .current_dir(work_dir())
         .stdin(Stdio::null())
-        .output()?;
-    let text = String::from_utf8_lossy(&out.stdout);
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let out = read_all(child.stdout.take().unwrap());
+    // CLI가 로그인 안내 등에서 멈춰도 ↻ 모델 버튼이 계속 꺼져 있지 않게 시간 제한을 둔다
+    wait_with_timeout(&mut child, Duration::from_secs(60))?;
+    let out = out.join().unwrap_or_default();
+    let text = String::from_utf8_lossy(&out);
     let mut by_model = std::collections::BTreeMap::new();
     let mut models = vec![];
     if r.models_format == "codex_json" {
