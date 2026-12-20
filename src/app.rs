@@ -157,8 +157,10 @@ impl App {
         if let Some(e) = tray_err {
             app.set_error(&e);
         }
-        if let Some(w) = Config::take_load_warning() {
-            app.set_error(&w);
+        // 설정·기록을 읽다 생긴 문제는 함께 보인다
+        let warns: Vec<String> = [Config::take_load_warning(), app.history.warning.take()].into_iter().flatten().collect();
+        if !warns.is_empty() {
+            app.set_error(&warns.join("  /  "));
         }
         crate::autostart::refresh_path();
         app.installed = app.cfg.runners.iter().map(|r| (r.id.clone(), r.installed())).collect();

@@ -19,6 +19,10 @@ pub struct Entry {
 pub struct History {
     pub entries: Vec<Entry>,
     path: PathBuf,
+    /// 파일을 읽지 못한 실행에서는 기록 파일을 쓰지 않는다(원래 기록을 덮어쓰지 않게)
+    read_only: bool,
+    /// 시작할 때 생긴 문제 (화면이 꺼내 보인다)
+    pub warning: Option<String>,
 }
 
 impl History {
@@ -30,13 +34,45 @@ impl History {
         Self::load_from(Self::path())
     }
 
+    /// 기록을 읽는다. 파일이 없으면 빈 기록.
+    /// 읽지 못하면(잠김, UTF-8이 아님) 이번 실행 동안 기록 파일을 쓰지 않는다.
+    /// 읽지 못한 줄이 있으면, 다시 쓸 때 사라지지 않게 먼저 원본 사본을 남긴다.
     pub fn load_from(path: PathBuf) -> Self {
-        let entries = std::fs::read_to_string(&path)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect();
-        Self { entries, path }
+        let keep_name = |p: &PathBuf| p.with_extension(format!("jsonl.broken-{}.bak", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+        let text = match std::fs::read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                return Self { entries: vec![], path, read_only: true, warning: Some(format!("번역 기록을 열지 못해 이번 실행에서는 기록을 남기지 않습니다: {e}")) };
+            }
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(t) => t,
+                Err(_) => {
+                    let _ = std::fs::copy(&path, keep_name(&path));
+                    return Self { entries: vec![], path, read_only: true, warning: Some("번역 기록 파일이 UTF-8 글자가 아니어서 이번 실행에서는 기록을 남기지 않습니다(원래 파일은 그대로 두었습니다)".into()) };
+                }
+            },
+        };
+        let mut entries = vec![];
+        let mut bad = 0;
+        for l in text.lines().filter(|l| !l.trim().is_empty()) {
+            match serde_json::from_str(l) {
+                Ok(e) => entries.push(e),
+                Err(_) => bad += 1,
+            }
+        }
+        let mut warning = None;
+        if bad > 0 {
+            let keep = keep_name(&path);
+            if std::fs::copy(&path, &keep).is_ok() {
+                warning = Some(format!(
+                    "번역 기록에서 읽지 못한 줄 {bad}개를 건너뛰었습니다. 원래 파일은 {}에 남겼습니다.",
+                    keep.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+                ));
+            } else {
+                return Self { entries, path, read_only: true, warning: Some(format!("번역 기록에서 읽지 못한 줄 {bad}개가 있어 이번 실행에서는 기록 파일을 쓰지 않습니다")) };
+            }
+        }
+        Self { entries, path, read_only: false, warning }
     }
 
     /// 기록을 더한다. 같은 원문·번역 언어·CLI의 마지막 기록이면 새로 쓰지 않고 바꾼다.
@@ -67,6 +103,9 @@ impl History {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        if self.read_only {
+            return;
+        }
         let _ = std::fs::remove_file(&self.path);
     }
 
@@ -102,6 +141,9 @@ impl History {
     }
 
     fn rewrite(&self) {
+        if self.read_only {
+            return;
+        }
         if let Some(d) = self.path.parent() {
             let _ = std::fs::create_dir_all(d);
         }
@@ -128,6 +170,31 @@ mod tests {
 
     fn entry(input: &str) -> Entry {
         Entry { time: now(), source: "en".into(), target: "ko".into(), runner: "claude".into(), model: "m".into(), input: input.into(), output: "o".into() }
+    }
+
+    #[test]
+    fn unreadable_history_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("tw-hist-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.jsonl");
+        let bad: &[u8] = b"{\"input\": \"\xb0\xa1\"}\n";
+        std::fs::write(&path, bad).unwrap();
+        let mut h = History::load_from(path.clone());
+        assert!(h.warning.is_some());
+        h.add(entry("new"), 10);
+        h.clear();
+        assert_eq!(std::fs::read(&path).unwrap(), bad);
+
+        // 읽지 못한 줄이 섞이면 사본을 남긴 뒤 쓴다
+        let mixed = format!("{}\nnot json\n", serde_json::to_string(&entry("ok")).unwrap());
+        std::fs::write(&path, &mixed).unwrap();
+        let mut h = History::load_from(path.clone());
+        assert_eq!(h.entries.len(), 1);
+        h.add(entry("more"), 10);
+        let kept = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("broken")).count();
+        assert!(kept >= 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

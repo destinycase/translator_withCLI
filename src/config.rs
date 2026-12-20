@@ -110,6 +110,8 @@ pub struct Config {
     pub chunk_context_chars: usize,
 }
 
+/// 설정 파일을 읽지 못한 실행에서는 저장하지 않는다
+static SAVE_BLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LOAD_WARNING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 pub const CONFIG_VERSION: u32 = 7;
@@ -237,46 +239,52 @@ impl Config {
     }
 
     pub fn load() -> Self {
-        let p = Self::path();
-        let text = std::fs::read_to_string(&p).ok();
-        let parsed = text.as_deref().map(serde_json::from_str::<Config>);
-        if let Some(Err(e)) = &parsed {
-            // 깨진 설정 파일: 덮어쓰기 전에 그대로 남겨 두고, 화면에 알린다
-            let keep = p.with_extension(format!("json.broken-{}.bak", chrono::Local::now().format("%Y%m%d-%H%M%S")));
-            let _ = std::fs::copy(&p, &keep);
-            *LOAD_WARNING.lock().unwrap() = Some(format!(
-                "설정 파일을 읽지 못해 기본 설정으로 시작했습니다({e}). 원래 파일은 {}에 남겼습니다.",
-                keep.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
-            ));
-        }
-        let first_run = text.is_none();
-        match parsed.and_then(|r| r.ok()) {
-            Some(mut c) => {
-                let changed = c.config_version < CONFIG_VERSION;
-                c.migrate();
-                // 기본 CLI가 빠져 있으면 채운다 (사용자가 더한 CLI는 그대로)
-                for d in Config::default().runners {
-                    if !c.runners.iter().any(|r| r.id == d.id) {
-                        c.runners.push(d);
-                    }
-                }
-                if changed {
-                    // 고치기 전의 파일을 남긴다 (TL_UI와 같은 방식)
-                    let _ = std::fs::copy(&p, p.with_extension(format!("json.before-v{CONFIG_VERSION}.bak")));
-                    c.save();
-                }
-                c
-            }
-            None => {
-                // 처음 실행이면 설치된 CLI 가운데 하나를 고른다
+        Self::load_at(&Self::path())
+    }
+
+    /// 설정을 읽는다. 파일이 **없을 때만** 처음 실행으로 보고 기본값을 저장한다.
+    /// 읽지 못하거나(잠김, UTF-8이 아님) 형식이 틀리면 원본을 `.broken-<시각>.bak`으로 남기고,
+    /// 기본 설정으로 시작하되 이번 실행 동안은 설정 파일을 쓰지 않는다(원본을 덮어쓰지 않게).
+    pub fn load_at(p: &std::path::Path) -> Self {
+        let problem = match std::fs::read(p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let mut c = Config::default();
-                if first_run {
-                    c.pick_first_runner(|r| r.installed());
-                }
-                c.save();
-                c
+                c.pick_first_runner(|r| r.installed());
+                c.save_to(p);
+                return c;
             }
-        }
+            Err(e) => format!("파일을 열지 못했습니다: {e}"),
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Err(_) => "UTF-8 글자가 아닙니다(메모장에서 다른 인코딩으로 저장했을 수 있습니다)".to_string(),
+                Ok(text) => match serde_json::from_str::<Config>(&text) {
+                    Err(e) => format!("형식이 틀렸습니다: {e}"),
+                    Ok(mut c) => {
+                        let changed = c.config_version < CONFIG_VERSION;
+                        c.migrate();
+                        // 기본 CLI가 빠져 있으면 채운다 (사용자가 더한 CLI는 그대로)
+                        for d in Config::default().runners {
+                            if !c.runners.iter().any(|r| r.id == d.id) {
+                                c.runners.push(d);
+                            }
+                        }
+                        if changed {
+                            // 고치기 전의 파일을 남긴다 (TL_UI와 같은 방식)
+                            let _ = std::fs::copy(p, p.with_extension(format!("json.before-v{CONFIG_VERSION}.bak")));
+                            c.save_to(p);
+                        }
+                        return c;
+                    }
+                },
+            },
+        };
+        SAVE_BLOCKED.store(true, std::sync::atomic::Ordering::SeqCst);
+        let keep = p.with_extension(format!("json.broken-{}.bak", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+        let kept = std::fs::copy(p, &keep).is_ok();
+        *LOAD_WARNING.lock().unwrap() = Some(format!(
+            "설정 파일을 읽지 못해 기본 설정으로 시작했습니다({problem}). 원래 파일은 건드리지 않았고{}, 이번 실행에서는 설정을 저장하지 않습니다. 파일을 고친 뒤 프로그램을 다시 시작하세요.",
+            if kept { format!(" {}에 사본도 남겼습니다", keep.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()) } else { String::new() }
+        ));
+        Config::default()
     }
 
     /// 처음 설정할 때 고를 CLI 순서
@@ -331,7 +339,14 @@ impl Config {
     }
 
     pub fn save(&self) {
-        let p = Self::path();
+        self.save_to(&Self::path());
+    }
+
+    fn save_to(&self, p: &std::path::Path) {
+        if SAVE_BLOCKED.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let p = p.to_path_buf();
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -373,6 +388,25 @@ mod tests {
         c.runners[2].cmd = vec!["agy".into(), "-p={prompt}".into()];
         c.migrate();
         assert_eq!(c.runners[2].cmd, vec!["agy".to_string(), "-p={prompt}".to_string()]);
+    }
+
+    #[test]
+    fn unreadable_config_is_kept_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("tw-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.json");
+        // CP949로 저장된 듯한 UTF-8이 아닌 바이트
+        let bad: &[u8] = b"{\"timeout_secs\": 77, \"note\": \"\xb8\xde\xb8\xf0\"}";
+        std::fs::write(&p, bad).unwrap();
+        let c = Config::load_at(&p);
+        assert_eq!(c.timeout_secs, Config::default().timeout_secs);
+        c.save_to(&p); // 막혀 있어야 한다
+        assert_eq!(std::fs::read(&p).unwrap(), bad);
+        assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains("broken")));
+        SAVE_BLOCKED.store(false, std::sync::atomic::Ordering::SeqCst);
+        let _ = Config::take_load_warning();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
