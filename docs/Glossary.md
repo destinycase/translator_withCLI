@@ -53,6 +53,7 @@ CLI 번역기를 개선하거나 문제를 이야기할 때 같은 대상을 같
 | 단축키 (`hotkey.rs`) | `Ctrl+C` 두 번 감지 |
 | 트레이 (`tray.rs`) | 트레이 아이콘과 메뉴 |
 | 창 다루기 (`window.rs`) | 창 보이기·숨기기(Win32) |
+| 아이콘 (`assets/icon/`) | S2 시안: 짙은 남색 바탕, 초록 테두리, 초록 `>`, 흰 "가". `make_icon.py`로 크기별 파일을 만든다 |
 | 기록 (`history.rs`) | 번역 기록 읽기·쓰기 |
 | 창 상태 파일 | `%APPDATA%\translator_withCLI\config\window.ron`. 창 위치·크기, 기록 패널을 열었는지와 너비 (eframe 저장 기능) |
 | 기록 파일 | `%APPDATA%\translator_withCLI\config\history.jsonl` |

@@ -5,30 +5,9 @@ use std::sync::mpsc::Sender;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-/// 32×32 아이콘을 코드로 그린다(파란 둥근 사각형 안에 흰 글자 모양 두 줄).
+/// 트레이 아이콘: assets/icon/make_icon.py가 만든 32×32 RGBA (S2 시안)
 fn icon() -> Icon {
-    let n = 32u32;
-    let mut rgba = vec![0u8; (n * n * 4) as usize];
-    for y in 0..n {
-        for x in 0..n {
-            let i = ((y * n + x) * 4) as usize;
-            let (fx, fy) = (x as f32 - 15.5, y as f32 - 15.5);
-            // 둥근 사각형
-            let d = (fx.abs() - 11.0).max(0.0).hypot((fy.abs() - 11.0).max(0.0));
-            if d > 4.0 {
-                continue;
-            }
-            let mut c = [37u8, 99, 235, 255];
-            // 위 줄: 가로획 "A", 아래 줄: 짧은 가로획 "가" 느낌의 막대 두 개
-            let bar1 = (8..=23).contains(&x) && (9..=11).contains(&y) || (14..=17).contains(&x) && (9..=17).contains(&y);
-            let bar2 = (8..=23).contains(&x) && (20..=22).contains(&y);
-            if bar1 || bar2 {
-                c = [255, 255, 255, 255];
-            }
-            rgba[i..i + 4].copy_from_slice(&c);
-        }
-    }
-    Icon::from_rgba(rgba, n, n).expect("tray icon")
+    Icon::from_rgba(include_bytes!("../assets/icon/icon-32.rgba").to_vec(), 32, 32).expect("tray icon")
 }
 
 pub struct Tray {
