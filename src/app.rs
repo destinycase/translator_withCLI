@@ -127,6 +127,8 @@ pub struct App {
     last_rect: Option<egui::Rect>,
     tab: Tab,
     img: ImgTr,
+    /// 이미지 탭에서 Ctrl+V가 눌려 있던지 (눌린 순간 한 번만 붙여 넣기)
+    img_v_down: bool,
     img_cancel: Cancel,
     img_tx: Sender<(u64, ImgMsg)>,
     img_rx: Receiver<(u64, ImgMsg)>,
@@ -225,6 +227,7 @@ impl App {
             autostart: crate::autostart::is_enabled(),
             tab: cc.storage.and_then(|s| eframe::get_value(s, "tab")).unwrap_or(Tab::Text),
             img: ImgTr::default(),
+            img_v_down: false,
             img_cancel: Cancel::default(),
             img_tx,
             img_rx,
@@ -1109,12 +1112,17 @@ impl eframe::App for App {
         }
         // 이미지 탭: 글 칸에 있지 않을 때 Ctrl+V는 클립보드의 그림 붙여넣기
         if self.tab == Tab::Image && !ctx.wants_keyboard_input() {
-            let paste = ctx.input(|i| {
-                i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)) || matches!(e, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if modifiers.command))
-            });
-            if paste {
+            // egui는 클립보드에 글이 있을 때만 Ctrl+V를 알려 주고(Paste), 그림만 있으면 키 입력을 삼킨다.
+            // 그래서 창이 앞에 있을 때 Ctrl과 V가 눌렸는지를 직접 보고, 눌린 순간에 한 번만 붙여 넣는다.
+            let focused = ctx.input(|i| i.focused);
+            let v_down = focused && crate::hotkey::ctrl_v_down();
+            let paste_event = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
+            if (v_down && !self.img_v_down) || (paste_event && !self.img_v_down && !v_down) {
                 self.img_paste(ctx);
             }
+            self.img_v_down = v_down;
+        } else {
+            self.img_v_down = false;
         }
 
         if self.tab == Tab::Text && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {

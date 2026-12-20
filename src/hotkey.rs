@@ -66,3 +66,17 @@ impl DoubleCopy {
         Self { enabled: en, window_ms: ms }
     }
 }
+
+/// 지금 Ctrl과 V가 함께 눌려 있는지 (창이 앞에 있을 때 이미지 붙여넣기 감지용)
+pub fn ctrl_v_down() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
+        let down = |vk: i32| unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 };
+        down(VK_CONTROL as i32) && down(b'V' as i32)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
