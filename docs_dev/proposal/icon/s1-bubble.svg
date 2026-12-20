@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <rect width="16" height="16" rx="3.5" fill="#2563EB"/>
+  <path d="M3 3.5h10a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1H7.5L4.5 13.5v-2.5H3a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z" fill="#fff"/>
+  <text x="8" y="9.6" text-anchor="middle" font-family="Malgun Gothic, sans-serif" font-weight="800" font-size="6.4" fill="#2563EB">가</text>
+</svg>
