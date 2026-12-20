@@ -384,7 +384,7 @@ impl App {
             if let Some(r) = self.cfg.runner_mut() {
                 let m_before = r.model.clone();
                 let shown = if r.model.is_empty() { "(기본 모델)".to_string() } else { r.model.clone() };
-                egui::ComboBox::from_id_salt("model").selected_text(shown).width(190.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("model").selected_text(shown).width(210.0).height(480.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut r.model, String::new(), "(기본 모델)");
                     for m in r.models.clone() {
                         ui.selectable_value(&mut r.model, m.clone(), m);
