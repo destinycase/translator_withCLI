@@ -78,6 +78,24 @@ impl History {
         }
     }
 
+    /// `days`일보다 오래된 기록을 지우고 지운 수를 돌려준다. 시각을 읽지 못한 기록은 남긴다.
+    pub fn prune_older_than(&mut self, days: u32, now: chrono::NaiveDateTime) -> usize {
+        if days == 0 {
+            return 0;
+        }
+        let limit = now - chrono::Duration::days(days as i64);
+        let before = self.entries.len();
+        self.entries.retain(|e| match chrono::NaiveDateTime::parse_from_str(&e.time, "%Y-%m-%d %H:%M:%S") {
+            Ok(t) => t >= limit,
+            Err(_) => true,
+        });
+        let cut = before - self.entries.len();
+        if cut > 0 {
+            self.rewrite();
+        }
+        cut
+    }
+
     fn rewrite_or_append(&self) {
         // 마지막 줄을 바꾼 경우도 있으므로 짧은 기록에서는 통째로 다시 쓰는 편이 단순하다
         self.rewrite();
@@ -129,6 +147,13 @@ mod tests {
         let mut h3 = h2;
         h3.add(entry("x"), 0); // 0이면 남기지 않음
         assert_eq!(h3.entries.len(), 3);
+        // 날짜로 지우기: 31일 전 것은 지우고 29일 전 것은 남긴다
+        let t = |s: &str| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap();
+        h3.entries[0].time = "2026-11-19 10:00:00".into();
+        h3.entries[1].time = "2026-11-21 10:00:00".into();
+        assert_eq!(h3.prune_older_than(0, t("2026-12-20 10:00:00")), 0);
+        assert_eq!(h3.prune_older_than(30, t("2026-12-20 10:00:00")), 1);
+        assert_eq!(History::load_from(path.clone()).entries.len(), 2);
         h3.clear();
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&dir);

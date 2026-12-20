@@ -99,6 +99,7 @@ impl App {
         let tray_err = tray.as_ref().err().map(|e| format!("트레이 아이콘을 만들지 못했습니다: {e}"));
         let mut history = History::load();
         history.trim(cfg.history_max.max(1));
+        history.prune_older_than(cfg.history_days, chrono::Local::now().naive_local());
 
         let mut app = Self {
             cfg,
@@ -586,6 +587,11 @@ impl App {
                     if self.cfg.history_max > 0 {
                         self.history.trim(self.cfg.history_max);
                     }
+                    save = true;
+                }
+                ui.end_row();
+                ui.label("기록 남길 날수");
+                if ui.add(egui::DragValue::new(&mut self.cfg.history_days).range(0..=3650)).on_hover_text("이보다 오래된 기록은 프로그램을 시작할 때 지웁니다. 0이면 날짜로 지우지 않습니다").changed() {
                     save = true;
                 }
                 ui.end_row();

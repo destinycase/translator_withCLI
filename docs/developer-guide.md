@@ -35,7 +35,7 @@
 | 단축키 (`src/hotkey.rs`) | `Ctrl+C` 두 번 감지(키 상태를 15ms마다 살핀다. 훅을 걸지 않아 다른 프로그램의 `Ctrl+C`를 막지 않는다) | 다른 프로그램에서 두 번 눌러 번역되는지 |
 | 트레이 (`src/tray.rs`) | 트레이 아이콘(`assets/icon/icon-32.rgba`)과 메뉴. 메뉴·아이콘 이벤트는 화면 스레드 밖에서 오므로 창은 Win32로 바로 띄우고 신호를 보낸다. **끝내기**는 신호를 보낸 뒤 1.5초 안에 끝나지 않으면 프로세스를 끝낸다 | 트레이 메뉴 넷과 아이콘 누르기 |
 | 창 다루기 (`src/window.rs`) | 창 핸들을 나눠 갖고 Win32로 보이기·숨기기. 숨긴 창은 egui가 다시 그리지 않으므로 egui 명령 대신 이것을 쓴다 | 숨긴 뒤 `Ctrl+C` 두 번·트레이로 다시 나오는지 |
-| 기록 (`src/history.rs`) | `history.jsonl` 읽기·쓰기, 같은 글의 마지막 기록 바꾸기, 남길 수 넘으면 오래된 것 지우기. 쓸 때는 `.part`에 쓴 뒤 바꿔 넣는다 | `cargo test`, 기록 패널 |
+| 기록 (`src/history.rs`) | `history.jsonl` 읽기·쓰기, 같은 글의 마지막 기록 바꾸기, 남길 수 넘으면 오래된 것 지우기, 시작할 때 `history_days`일보다 오래된 것 지우기(시각을 읽지 못한 기록은 남김). 쓸 때는 `.part`에 쓴 뒤 바꿔 넣는다 | `cargo test`, 기록 패널 |
 | 진입점 (`src/main.rs`) | 창 띄우기(창 상태 저장 켜기: `persist_window`, `persistence_path` = `window.ron`), 한 번 번역(`--once`), 버전 일치 시험 | |
 | 아이콘 (`assets/icon/`) | 원본 `icon.svg`(16칸 좌표), 만드는 스크립트 `make_icon.py`(Pillow, 맑은 고딕 굵게, 8배로 그려 줄임). 만든 것: `app.ico`(16~256px, `build.rs`가 `winresource`로 실행 파일에 넣음), `icon-64.rgba`(창), `icon-32.rgba`(트레이), 확인용 PNG. 모양을 바꾸면 스크립트를 고쳐 다시 실행하고 만든 파일도 함께 커밋한다 | 실행 파일·창·트레이에 보이는지 |
 | 업데이트 노트 (`assets/update_notes.json`) | 안정 버전 단위의 사용자용 변경 요약. 아직 띄우는 화면은 없다 | |
@@ -79,6 +79,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 | `active_runner` | 고른 CLI의 `id` |
 | `close_to_tray` | 창을 닫으면 트레이로 숨김 |
 | `history_max` | 남길 번역 기록 수(0이면 남기지 않음) |
+| `history_days` | 기록 남길 날수, 기본 30(0이면 날짜로 지우지 않음). 없는 설정 파일에는 기본값이 들어가므로 판 번호를 올리지 않았다 |
 | `primary_lang`, `secondary_lang` | 주 언어, 보조 언어(언어 코드) |
 | `chunk_chars` | 긴 글 나누기 기준 글자 수(기본 2000, 0이면 나누지 않음) |
 | `chunk_context_chars` | 다음 조각에 함께 보낼 앞 조각 끝부분의 길이(원문·번역 각각, 기본 500, 0이면 보내지 않음) |

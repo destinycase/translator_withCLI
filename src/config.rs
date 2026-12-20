@@ -94,6 +94,8 @@ pub struct Config {
     pub close_to_tray: bool,
     /// 남길 번역 기록 수. 0이면 남기지 않음
     pub history_max: usize,
+    /// 이 날수보다 오래된 기록은 시작할 때 지운다. 0이면 날짜로 지우지 않음
+    pub history_days: u32,
     /// 원문이 이 글자 수보다 길면 나눠서 번역. 0이면 나누지 않음
     pub chunk_chars: usize,
     /// 긴 글: 다음 조각에 함께 보낼 앞 조각의 끝부분 길이(원문·번역 각각). 0이면 보내지 않음
@@ -187,6 +189,7 @@ impl Default for Config {
             debounce_ms: 700,
             close_to_tray: true,
             history_max: 200,
+            history_days: 30,
         }
     }
 }

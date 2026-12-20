@@ -37,7 +37,7 @@ CLI 번역기를 개선하거나 문제를 이야기할 때 같은 대상을 같
 | 조각 사이 문맥 | 다음 조각에 참고로 함께 보내는 앞 조각의 끝부분(원문 `<prev_src>`, 번역 `<prev_translation>`). 다시 번역하지 않는다 (`chunk_context_chars`, `tail_chars`) |
 | Ctrl+C 두 번 | 짧은 간격으로 `Ctrl+C`를 두 번 누르면 클립보드 번역 (`double_copy`) |
 | 트레이 상주 | 창을 닫아도 끝나지 않고 트레이로 숨는 것 (`close_to_tray`) |
-| 번역 기록 | 끝난 번역마다 남기는 한 줄. 이 PC에만 남는다 (`history.jsonl`, `history_max`) |
+| 번역 기록 | 끝난 번역마다 남기는 한 줄. 이 PC에만 남는다 (`history.jsonl`, `history_max`, `history_days`) |
 | 불러오기 | 기록의 원문·번역을 칸에 넣는 것. 다시 번역하지 않는다 |
 | 요청문 | CLI에 보내는 번역 지시와 원문. 원문은 `<src>` 태그로 감싼다 (`build_prompt`) |
 | 결과 정리 | CLI의 답에서 앞뒤 공백, 감싼 코드 울타리, `<src>` 태그만 지우는 것 (`clean`) |
