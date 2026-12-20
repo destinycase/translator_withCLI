@@ -12,3 +12,9 @@ work/
 *.part
 ~$*
 Thumbs.db
+# Python cache (assets/icon/make_icon.py)
+__pycache__/
+*.pyc
+# editor settings
+.vscode/
+.idea/
