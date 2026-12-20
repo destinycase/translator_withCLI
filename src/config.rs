@@ -98,7 +98,7 @@ pub struct Config {
     pub history_max: usize,
 }
 
-pub const CONFIG_VERSION: u32 = 2;
+pub const CONFIG_VERSION: u32 = 3;
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
@@ -116,7 +116,7 @@ impl Default for Config {
                 "{model_args}", "{effort_args}",
             ]),
             stdin: true,
-            model: "claude-haiku-5-5".into(),
+            model: "claude-sonnet-5-5".into(),
             model_args: s(&["--model", "{model}"]),
             models: s(&["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]),
             effort: "low".into(),
@@ -199,12 +199,18 @@ impl Config {
         let p = Self::path();
         match std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str::<Config>(&t).ok()) {
             Some(mut c) => {
-                c.config_version = CONFIG_VERSION;
+                let changed = c.config_version < CONFIG_VERSION;
+                c.migrate();
                 // 기본 CLI가 빠져 있으면 채운다 (사용자가 더한 CLI는 그대로)
                 for d in Config::default().runners {
                     if !c.runners.iter().any(|r| r.id == d.id) {
                         c.runners.push(d);
                     }
+                }
+                if changed {
+                    // 고치기 전의 파일을 남긴다 (TL_UI와 같은 방식)
+                    let _ = std::fs::copy(&p, p.with_extension(format!("json.before-v{CONFIG_VERSION}.bak")));
+                    c.save();
                 }
                 c
             }
@@ -214,6 +220,19 @@ impl Config {
                 c
             }
         }
+    }
+
+    /// 예전 설정 판을 지금 판으로 올린다. 기존 값을 바꾸는 단계는 판 번호마다 적는다.
+    pub fn migrate(&mut self) {
+        // 판 3: Claude 기본 모델 haiku → sonnet. 예전 기본값을 그대로 쓰던 경우만 바꾼다.
+        if self.config_version < 3 {
+            if let Some(r) = self.runners.iter_mut().find(|r| r.id == "claude") {
+                if r.model == "claude-haiku-5-5" {
+                    r.model = "claude-sonnet-5-5".into();
+                }
+            }
+        }
+        self.config_version = CONFIG_VERSION;
     }
 
     pub fn save(&self) {
@@ -234,5 +253,32 @@ impl Config {
         let id = self.active_runner.clone();
         let idx = self.runners.iter().position(|r| r.id == id).unwrap_or(0);
         self.runners.get_mut(idx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrate_v3_moves_old_default_only() {
+        let mut c = Config::default();
+        c.config_version = 2;
+        c.runners[0].model = "claude-haiku-5-5".into();
+        c.migrate();
+        assert_eq!(c.runners[0].model, "claude-sonnet-5-5");
+        assert_eq!(c.config_version, CONFIG_VERSION);
+
+        // 사용자가 직접 고른 다른 모델은 그대로
+        let mut c = Config::default();
+        c.config_version = 2;
+        c.runners[0].model = "claude-opus-5-5".into();
+        c.migrate();
+        assert_eq!(c.runners[0].model, "claude-opus-5-5");
+    }
+
+    #[test]
+    fn default_claude_is_sonnet() {
+        assert_eq!(Config::default().runner().unwrap().model, "claude-sonnet-5-5");
     }
 }

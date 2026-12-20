@@ -43,7 +43,7 @@
 
 | CLI | 요청문 전달 | 결과 읽기 | 권한 | 추론 수준 |
 | --- | --- | --- | --- | --- |
-| Claude | 표준 입력 | 표준 출력(`--output-format text`) | `--tools ""`(도구 없음), `--strict-mcp-config`, `--no-session-persistence` | `--effort` |
+| Claude(기본 모델 `claude-sonnet-5-5`, 추론 low) | 표준 입력 | 표준 출력(`--output-format text`) | `--tools ""`(도구 없음), `--strict-mcp-config`, `--no-session-persistence` | `--effort` |
 | Codex | 표준 입력(`-`) | `-o {last}` 파일 | `-s read-only`, `--ephemeral` | `-c model_reasoning_effort="…"`, 모델별 값(`efforts_by_model`) |
 | Antigravity | 인자 `-p={prompt}` | 표준 출력(`--output-format text`) | 기본 | 모델 이름에 포함(따로 주면 실패) |
 
@@ -73,7 +73,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 
 | 항목 | 뜻 |
 | --- | --- |
-| `config_version` | 설정 판 번호. 기본값에 항목을 더하면 올립니다 |
+| `config_version` | 설정 판 번호. 기본값에 항목을 더하거나 바꾸면 올립니다. 파일의 번호가 낮으면 프로그램이 `Config::migrate`의 단계대로 고치고, 고치기 전의 파일을 `config.json.before-v<번호>.bak`으로 남긴 뒤 다시 씁니다. 판 3: Claude 모델이 예전 기본값 `claude-haiku-5-5`이면 `claude-sonnet-5-5`로 |
 | `active_runner` | 고른 CLI의 `id` |
 | `close_to_tray` | 창을 닫으면 트레이로 숨김 |
 | `history_max` | 남길 번역 기록 수(0이면 남기지 않음) |
