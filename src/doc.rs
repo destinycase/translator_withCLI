@@ -2,7 +2,8 @@
 //!
 //! - docx/pptx: 원본을 그대로 복사하고 문단 안의 글만 바꾼다(모양·그림·표는 그대로).
 //!   한 문단 안에서 바뀌는 글자 모양·링크·각주 자리는 `rich`가 표시를 붙여 지킨다.
-//! - pdf: 쪽마다 글을 꺼내 문단으로 나누고, 번역한 글을 새 Word 파일(.docx)로 만든다(배치·그림은 없음).
+//! - pdf: PC의 Word로 Word 문서로 바꾼 뒤 docx처럼 번역한다(`pdf_word`).
+//!   Word가 없거나 바꾸지 못하면 쪽마다 글만 꺼내 새 Word 파일(.docx)로 만든다(배치·그림은 없음).
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::io::{Read, Write};
@@ -60,7 +61,11 @@ pub struct Doc {
     parts: Vec<(String, String)>,
     /// 번역할 문단 (파트 번호, 문단). `segments`와 차례가 같다
     paras: Vec<(usize, Para)>,
-    /// pdf: 쪽마다 몇 번째 문단에서 시작하는지
+    /// pdf를 Word로 바꾼 docx의 내용. 있으면 이것을 원본으로 삼는다
+    base: Option<Vec<u8>>,
+    /// 화면에 보일 설명 (pdf를 어떻게 읽었는지)
+    pub note: &'static str,
+    /// 글만 꺼낸 pdf: 쪽마다 몇 번째 문단에서 시작하는지
     page_starts: Vec<usize>,
 }
 
@@ -68,9 +73,15 @@ pub fn load(path: &Path) -> Result<Doc> {
     let kind = Kind::of(path).ok_or_else(|| anyhow!("지원하는 파일이 아닙니다 (docx, pptx, pdf)"))?;
     match kind {
         Kind::Pdf => load_pdf(path),
-        _ => load_office(path, kind),
+        _ => {
+            let f = std::fs::File::open(path).with_context(|| format!("파일을 열지 못했습니다: {}", path.display()))?;
+            load_office(f, path, kind)
+        }
     }
 }
+
+trait ReadSeek: Read + std::io::Seek {}
+impl<T: Read + std::io::Seek> ReadSeek for T {}
 
 /// 고칠 XML 파트인지 (docx: 본문·머리글·바닥글·각주 / pptx: 슬라이드·슬라이드 노트)
 fn is_text_part(kind: Kind, name: &str) -> bool {
@@ -88,8 +99,7 @@ fn is_text_part(kind: Kind, name: &str) -> bool {
     }
 }
 
-fn load_office(path: &Path, kind: Kind) -> Result<Doc> {
-    let f = std::fs::File::open(path).with_context(|| format!("파일을 열지 못했습니다: {}", path.display()))?;
+fn load_office(f: impl ReadSeek, path: &Path, kind: Kind) -> Result<Doc> {
     let mut zip = zip::ZipArchive::new(f).context("문서 파일이 아니거나 손상되었습니다")?;
     let mut names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|n| n.to_string())).filter(|n| is_text_part(kind, n)).collect();
     // 슬라이드는 번호 순서로 (slide2 다음 slide10)
@@ -124,7 +134,7 @@ fn load_office(path: &Path, kind: Kind) -> Result<Doc> {
         }
         parts.push((name, xml));
     }
-    Ok(Doc { kind, path: path.to_path_buf(), segments, parts, paras, page_starts: vec![] })
+    Ok(Doc { kind, path: path.to_path_buf(), segments, parts, paras, base: None, note: "", page_starts: vec![] })
 }
 
 /// 글자(문자)가 하나라도 있어야 번역한다. 숫자·기호뿐인 칸은 그대로 둔다.
@@ -232,6 +242,21 @@ pub(crate) fn escape(s: &str) -> String {
 // ---------- PDF ----------
 
 fn load_pdf(path: &Path) -> Result<Doc> {
+    let note = match crate::pdf_word::to_docx(path) {
+        Ok(bytes) => match load_office(std::io::Cursor::new(&bytes), path, Kind::Docx) {
+            // 깨진 PDF는 Word가 파일 내용을 글처럼 연다
+            Ok(d) if !d.segments.is_empty() && !d.segments[0].starts_with("%PDF-") => {
+                return Ok(Doc { kind: Kind::Pdf, base: Some(bytes), note: "PDF를 Word로 바꿔 번역하고 Word(.docx) 파일로 저장합니다. 그림·표·배치가 대체로 남지만 원본과 조금 다를 수 있습니다.", ..d });
+            }
+            _ => "Word가 이 PDF에서 글을 찾지 못해 글만 꺼내 Word(.docx) 파일로 만듭니다. 배치·그림·표 모양은 남지 않습니다.",
+        },
+        Err(crate::pdf_word::Error::NoWord) => "이 PC에 Word가 없어 글만 꺼내 Word(.docx) 파일로 만듭니다. 배치·그림·표 모양은 남지 않습니다.",
+        Err(_) => "Word로 이 PDF를 열지 못해 글만 꺼내 Word(.docx) 파일로 만듭니다. 배치·그림·표 모양은 남지 않습니다.",
+    };
+    Ok(Doc { note, ..load_pdf_text(path)? })
+}
+
+fn load_pdf_text(path: &Path) -> Result<Doc> {
     let bytes = std::fs::read(path).with_context(|| format!("파일을 열지 못했습니다: {}", path.display()))?;
     // pdf-extract는 이상한 PDF에서 panic할 수 있어 막아 둔다
     let pages = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(&bytes))
@@ -248,7 +273,7 @@ fn load_pdf(path: &Path) -> Result<Doc> {
     if segments.iter().all(|s| !needs_translation(s)) {
         bail!("PDF에서 글을 찾지 못했습니다 (그림으로 된 스캔 문서는 번역할 수 없습니다)");
     }
-    Ok(Doc { kind: Kind::Pdf, path: path.to_path_buf(), segments, parts: vec![], paras: vec![], page_starts })
+    Ok(Doc { kind: Kind::Pdf, path: path.to_path_buf(), segments, parts: vec![], paras: vec![], base: None, note: "", page_starts })
 }
 
 /// 쪽의 글을 빈 줄 기준으로 문단으로 나누고, 문단 안의 줄바꿈은 이어 붙인다.
@@ -304,7 +329,7 @@ pub fn write(doc: &Doc, translated: &[String], out: &Path) -> Result<()> {
     // 다 만든 뒤 바꿔 넣어, 실패해도 반쯤 쓴 파일이 남지 않게 한다
     let tmp = out.with_extension(format!("{}.part", doc.kind.out_ext()));
     let r = match doc.kind {
-        Kind::Pdf => write_pdf_as_docx(doc, translated, &tmp),
+        Kind::Pdf if doc.base.is_none() => write_pdf_as_docx(doc, translated, &tmp),
         _ => write_office(doc, translated, &tmp),
     };
     if let Err(e) = r {
@@ -348,7 +373,7 @@ impl Render<'_> {
         if let Some(rich) = &p.rich {
             for c in rich.fill(text) {
                 match c {
-                    crate::rich::Chunk::New(s) => out.push_str(&s),
+                    crate::rich::Chunk::New(s) | crate::rich::Chunk::Open(s) | crate::rich::Chunk::Close(s) => out.push_str(&s),
                     crate::rich::Chunk::Source(a, b) => self.range(a, b, out),
                 }
             }
@@ -381,12 +406,15 @@ fn write_office(doc: &Doc, translated: &[String], out: &Path) -> Result<()> {
         .map(|(part, (name, xml))| {
             let paras: Vec<(&Para, &str)> = doc.paras.iter().zip(translated).filter(|(p, _)| p.0 == part).map(|(p, t)| (&p.1, t.as_str())).collect();
             let mut s = String::with_capacity(xml.len());
-            Render { xml, paras: &paras, word: doc.kind == Kind::Docx }.range(0, xml.len(), &mut s);
+            Render { xml, paras: &paras, word: doc.kind != Kind::Pptx }.range(0, xml.len(), &mut s);
             (name.clone(), s)
         })
         .collect();
 
-    let src = std::fs::File::open(&doc.path).with_context(|| format!("원본을 다시 열지 못했습니다: {}", doc.path.display()))?;
+    let src: Box<dyn ReadSeek + '_> = match &doc.base {
+        Some(b) => Box::new(std::io::Cursor::new(b)),
+        None => Box::new(std::fs::File::open(&doc.path).with_context(|| format!("원본을 다시 열지 못했습니다: {}", doc.path.display()))?),
+    };
     let mut zin = zip::ZipArchive::new(src)?;
     let f = std::fs::File::create(out).with_context(|| format!("결과 파일을 만들지 못했습니다: {}", out.display()))?;
     let mut zout = zip::ZipWriter::new(f);

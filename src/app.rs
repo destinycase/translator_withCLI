@@ -1148,7 +1148,11 @@ impl App {
             return;
         }
         self.file.loading = true;
-        self.file.message = "파일을 읽는 중…".into();
+        self.file.message = if crate::doc::Kind::of(&path) == Some(crate::doc::Kind::Pdf) {
+            "PDF를 Word로 바꾸는 중… (쪽이 많으면 오래 걸립니다)".into()
+        } else {
+            "파일을 읽는 중…".into()
+        };
         let tx = self.file_tx.clone();
         let det = self.detector.clone();
         let ctx = ctx.clone();
@@ -1340,8 +1344,8 @@ impl App {
                         self.file.out_custom = true;
                     }
                 });
-                if self.file.doc.as_ref().is_some_and(|d| d.kind == crate::doc::Kind::Pdf) {
-                    ui.weak("PDF는 글만 꺼내 Word(.docx) 파일로 만듭니다. 배치·그림·표 모양은 남지 않습니다.");
+                if let Some(d) = self.file.doc.as_ref().filter(|d| !d.note.is_empty()) {
+                    ui.weak(d.note);
                 }
             }
             ui.add_space(4.0);

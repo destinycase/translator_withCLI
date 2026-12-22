@@ -14,6 +14,26 @@ const MAX_TAGS: usize = 40;
 pub enum Chunk {
     New(String),
     Source(usize, usize),
+    /// 감싸는 링크의 시작과 끝. 이어진 같은 링크는 `join_links`가 하나로 잇는다
+    Open(String),
+    Close(String),
+}
+
+/// 링크를 조각마다 나누어 두면, 안의 쪽 번호 필드가 링크 경계에 걸쳐 Word가 파일을 열지 못한다
+fn join_links(chunks: Vec<Chunk>) -> Vec<Chunk> {
+    let mut out: Vec<Chunk> = vec![];
+    let mut cur = String::new();
+    for c in chunks {
+        if let Chunk::Open(o) = &c {
+            if *o == cur && matches!(out.last(), Some(Chunk::Close(_))) {
+                out.pop();
+                continue;
+            }
+            cur = o.clone();
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// 글을 감싸는 앞뒤 XML
@@ -21,6 +41,31 @@ pub enum Chunk {
 struct Wrap {
     open: String,
     close: String,
+}
+
+impl Wrap {
+    fn around(&self, inner: Vec<Chunk>) -> Vec<Chunk> {
+        if self.open.is_empty() {
+            return inner;
+        }
+        let mut v = vec![Chunk::Open(self.open.clone())];
+        v.extend(inner);
+        v.push(Chunk::Close(self.close.clone()));
+        v
+    }
+}
+
+/// 글 조각의 모양: 감싸는 링크와, 조각의 앞뒤 XML
+#[derive(Clone, Debug, Default)]
+struct Style {
+    link: Wrap,
+    run: Wrap,
+}
+
+impl Style {
+    fn text(&self, t: &str) -> Vec<Chunk> {
+        self.link.around(vec![Chunk::New(format!("{}{}{}", self.run.open, escape(t), self.run.close))])
+    }
 }
 
 #[derive(Debug)]
@@ -33,8 +78,8 @@ pub struct Rich {
     space: (String, String),
     front: Vec<Chunk>,
     back: Vec<Chunk>,
-    base: Wrap,
-    styles: Vec<Wrap>,
+    base: Style,
+    styles: Vec<Style>,
     objects: Vec<Vec<Chunk>>,
 }
 
@@ -136,7 +181,7 @@ impl Reader<'_> {
 
     fn walk(&mut self, a: usize, b: usize, wrap: &Wrap) -> Option<()> {
         for n in children(self.xml, a, b)? {
-            let whole = || vec![Chunk::New(wrap.open.clone()), Chunk::Source(n.start, n.end), Chunk::New(wrap.close.clone())];
+            let whole = || wrap.around(vec![Chunk::Source(n.start, n.end)]);
             let name = n.name.split_once(':').map_or(n.name, |x| x.1);
             match name {
                 "pPr" => self.items.push(Item::Front(whole())),
@@ -170,7 +215,7 @@ impl Reader<'_> {
             let name = n.name.split_once(':').map_or(n.name, |x| x.1);
             let src = &self.xml[n.start..n.end];
             let text = |t: String| Item::Text { wrap: wrap.clone(), rpr: rpr.clone(), text: t };
-            let whole = || vec![Chunk::New(format!("{}<{r}>{rpr}", wrap.open)), Chunk::Source(n.start, n.end), Chunk::New(format!("</{r}>{}", wrap.close))];
+            let whole = || wrap.around(vec![Chunk::New(format!("<{r}>{rpr}")), Chunk::Source(n.start, n.end), Chunk::New(format!("</{r}>"))]);
             let item = match name {
                 "rPr" => {
                     rpr = src.to_string();
@@ -202,13 +247,13 @@ impl Reader<'_> {
         if self.word { ("<w:t xml:space=\"preserve\">", "</w:t></w:r>") } else { ("<a:t>", "</a:t></a:r>") }
     }
 
-    fn style(&self, wrap: &Wrap, rpr: &str) -> Wrap {
+    fn style(&self, wrap: &Wrap, rpr: &str) -> Style {
         let (open, close) = self.t_tag();
-        Wrap { open: format!("{}{}{rpr}{open}", wrap.open, if self.word { "<w:r>" } else { "<a:r>" }), close: format!("{close}{}", wrap.close) }
+        Style { link: wrap.clone(), run: Wrap { open: format!("{}{rpr}{open}", if self.word { "<w:r>" } else { "<a:r>" }), close: close.into() } }
     }
 
     fn raw(&self, chunks: &[Chunk]) -> String {
-        chunks.iter().map(|c| match c { Chunk::New(s) => s.as_str(), Chunk::Source(a, b) => &self.xml[*a..*b] }).collect()
+        chunks.iter().map(|c| match c { Chunk::New(s) | Chunk::Open(s) | Chunk::Close(s) => s.as_str(), Chunk::Source(a, b) => &self.xml[*a..*b] }).collect()
     }
 
     /// 여러 조각에 걸친 필드를 하나로 묶는다. 링크 필드면 안의 글을 그 링크로 감싼다
@@ -281,8 +326,7 @@ impl Reader<'_> {
                     for x in body {
                         match x {
                             Item::Text { wrap, rpr, text } => {
-                                let s = self.style(&wrap, &rpr);
-                                all.push(Chunk::New(format!("{}{}{}", s.open, escape(&text), s.close)));
+                                all.extend(self.style(&wrap, &rpr).text(&text));
                             }
                             Item::Object(_, c) | Item::Part(_, c) | Item::Front(c) | Item::Back(c) => all.extend(c),
                         }
@@ -326,7 +370,7 @@ pub fn parse(xml: &str, a: usize, b: usize, word: bool) -> Option<Rich> {
     let (mut front, mut back) = (vec![], vec![]);
     // 글과 글이 아닌 것만 남긴다. 모양이 같은 이웃한 글은 잇는다
     enum Piece {
-        Text(String, Wrap, String),
+        Text(String, Style, String),
         Object(Kind, Vec<Chunk>),
     }
     let mut pieces: Vec<Piece> = vec![];
@@ -381,7 +425,7 @@ pub fn parse(xml: &str, a: usize, b: usize, word: bool) -> Option<Rich> {
     }
     let most = count.iter().map(|c| c.1).max()?;
     let base_key = count.iter().find(|c| c.1 == most)?.0.to_string();
-    let mut out = Rich { text: String::new(), plain: String::new(), space: Default::default(), front, back: end, base: Wrap::default(), styles: vec![], objects: vec![] };
+    let mut out = Rich { text: String::new(), plain: String::new(), space: Default::default(), front, back: end, base: Style::default(), styles: vec![], objects: vec![] };
     let single = pieces.len() == 1;
     for p in pieces {
         match p {
@@ -392,7 +436,7 @@ pub fn parse(xml: &str, a: usize, b: usize, word: bool) -> Option<Rich> {
                 }
                 out.plain += &t;
                 if k == base_key {
-                    if out.base.open.is_empty() {
+                    if out.base.run.open.is_empty() {
                         out.base = style;
                     }
                     out.text += &t;
@@ -477,15 +521,15 @@ impl Rich {
         let translated = &format!("{}{}{}", self.space.0, translated.trim(), self.space.1);
         let mut out = self.front.clone();
         let mut used = vec![false; self.objects.len()];
-        let put = |out: &mut Vec<Chunk>, w: &Wrap, t: &str| {
+        let put = |out: &mut Vec<Chunk>, w: &Style, t: &str| {
             if !t.is_empty() {
-                out.push(Chunk::New(format!("{}{}{}", w.open, escape(t), w.close)));
+                out.extend(w.text(t));
             }
         };
         if self.styles.is_empty() && self.objects.is_empty() {
             put(&mut out, &self.base, translated);
             out.extend(self.back.iter().cloned());
-            return out;
+            return join_links(out);
         }
         let list = marks(translated);
         let mut open: Option<usize> = None;
@@ -511,7 +555,7 @@ impl Rich {
             out.extend(o.iter().cloned());
         }
         out.extend(self.back.iter().cloned());
-        out
+        join_links(out)
     }
 }
 
@@ -521,7 +565,7 @@ mod tests {
 
     fn build(xml: &str, word: bool, tr: impl Fn(&str) -> String) -> (String, String) {
         let r = parse(xml, 0, xml.len(), word).unwrap();
-        let out = r.fill(&tr(&r.text)).iter().map(|c| match c { Chunk::New(s) => s.clone(), Chunk::Source(a, b) => xml[*a..*b].to_string() }).collect();
+        let out = r.fill(&tr(&r.text)).iter().map(|c| match c { Chunk::New(s) | Chunk::Open(s) | Chunk::Close(s) => s.clone(), Chunk::Source(a, b) => xml[*a..*b].to_string() }).collect();
         (r.text, out)
     }
     fn run(rpr: &str, t: &str) -> String {
@@ -567,6 +611,9 @@ mod tests {
         let (text, out) = build(&toc, true, |_| "소개".into());
         assert_eq!(text, "Intro");
         assert_eq!(out, toc.replace("Intro", "소개"));
+        // 링크 안의 목차 줄: 링크가 나뉘지 않는다
+        let line = format!("<w:hyperlink w:anchor=\"a\">{}<w:r><w:tab/></w:r>{page}</w:hyperlink>", run("", "Intro"));
+        assert_eq!(build(&line, true, |_| "소개".into()), ("Intro".into(), line.replace("Intro", "소개")));
         // 링크 필드
         let link = format!("{}<w:r><w:instrText>HYPERLINK \"a\"</w:instrText></w:r>{}{}{}", f("begin"), f("separate"), run("", "here"), f("end"));
         let (text, out) = build(&format!("{}{link}", run("", "Click it ")), true, |_| "<g1>여기</g1> 누르기".into());

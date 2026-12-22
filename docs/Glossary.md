@@ -47,6 +47,7 @@ CLI 번역기를 개선하거나 문제를 이야기할 때 같은 대상을 같
 | 조각 사이 문맥 | 조각에 참고로 함께 보내는 앞 조각의 끝부분(원문 `<prev_src>`, 차례로 번역할 때는 번역 `<prev_translation>`도). 다시 번역하지 않는다 (`chunk_context_chars`, `tail_chars`) |
 | Ctrl+C 두 번 | 짧은 간격으로 `Ctrl+C`를 두 번 누르면 클립보드 번역 (`double_copy`) |
 | 파일 번역 | Word(.docx)·PowerPoint(.pptx)·PDF를 통째로 번역해 새 파일로 저장하는 것. 위쪽 **파일 번역** 탭 (`doc.rs`) |
+| PDF 변환 | 번역하기 전에 PC의 Word로 PDF를 Word 문서로 바꾸는 것 (`pdf_word.rs`) |
 | 서식 표시 | 파일 번역에서 문단 중간의 서식이 바뀌는 곳(`<g1>…</g1>`)과 글이 아닌 것의 자리(`<x1/>`)를 AI에 알리는 표시. 결과 파일에는 남지 않는다 (`rich.rs`) |
 | 동시 실행 | 파일 번역에서 문단 묶음을 CLI 여러 개로 함께 번역하는 것 (`file_parallel`, `translate_segments`) |
 | 자동 실행 | Windows에 로그인할 때 트레이에서 시작하는 설정 (`autostart.rs`, `--hidden`) |

@@ -9,6 +9,7 @@ mod glossary_csv;
 mod history;
 mod hotkey;
 mod lang;
+mod pdf_word;
 mod picture;
 mod rich;
 mod runner;
@@ -99,6 +100,7 @@ fn main() -> eframe::Result<()> {
             let out = args.get(3).map(std::path::PathBuf::from).unwrap_or_else(|| doc::default_out_path(&src, d.kind, &cfg.file_out_dir, &tgt));
             let runner = cfg.runner().cloned().ok_or_else(|| anyhow::anyhow!("CLI 없음"))?;
             eprintln!("[{} {}] {} 문단 {}개, {:?} -> {}, 동시 {}", runner.name, runner.model, d.kind.label(), d.segments.len(), s, tgt, cfg.file_parallel);
+            eprintln!("{}", d.note);
             let job = doc::Job {
                 runner,
                 request: runner::Request {
