@@ -1,6 +1,6 @@
 # CLI 번역기 개발자 가이드
 
-기준: **2차 안정 버전 v1.1.1** · 업데이트: 2026-12-21
+기준: **3차 안정 버전 v1.2.1** · 업데이트: 2026-12-23
 
 이 문서는 개발 용어를 이해하지만 직접 코드를 작성하지는 않는 독자를 대상으로 합니다. 프로그램이 어떤 순서로 동작하고, 각 구성 요소가 무엇을 책임지며, 바꿀 때 무엇을 확인해야 하는지 설명합니다. 사용법은 [사용자 가이드](user-guide.md), 공통 이름은 [용어 사전](Glossary.md), 버전별 변경은 [변경 이력](history.md)에 있습니다. AI CLI가 따르는 규칙은 저장소 루트의 `AGENTS.md`와 `MAINTAINING.md`가 원본입니다.
 
@@ -39,7 +39,8 @@
 | 띄워 두기 (`src/session.rs`) | 미리 띄워 둔 CLI 하나(Claude, Codex, Antigravity), 나오는 대로 받기, 미리 띄우기·새로 띄우기·끝내기 | `TRANSLATOR_DEBUG=1`로 `--once` |
 | 하나만 실행 (`src/single.rs`) | 이름 붙은 뮤텍스·이벤트로 둘째 실행을 막고 첫 창을 부름 | 두 번 실행 |
 | 파일 번역 (`src/doc.rs`) | docx·pptx·pdf에서 번역할 문단 꺼내기, 번역한 글로 새 파일 쓰기, 기본 저장 경로. 병렬 번역은 `runner::translate_segments` | `cargo test`(docx·pptx 왕복, PDF 문단 잇기), `--file` |
-| 자동 실행 (`src/autostart.rs`) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`의 `translator_withCLI` 값 쓰기·지우기. 값은 `"<exe>" --hidden`. 시작할 때 적힌 exe가 없어졌을 때만 지금 exe로 고친다 | 설정 창에서 켜고 끄기, `--hidden` 실행 |
+| 이미지 번역의 그림 (`src/picture.rs`) | 그림 파일·클립보드 그림 읽기, 고른 영역을 잘라 줄이기, PNG 만들기. CLI를 부르는 것은 `runner::translate_image` | `cargo test`, Claude와 Codex로 `--image` |
+| 자동 실행 (`src/autostart.rs`) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`의 `translator_withCLI` 값 쓰기·지우기. 값은 `"<exe>" --hidden`. 시작할 때 적힌 exe가 없어졌을 때만 지금 exe로 고친다 | 설정 패널에서 켜고 끄기, `--hidden` 실행 |
 | 트레이 (`src/tray.rs`) | 트레이 아이콘(`assets/icon/icon-32.rgba`)과 메뉴. 메뉴·아이콘 이벤트는 화면 스레드 밖에서 오므로 창은 Win32로 바로 띄우고 신호를 보낸다. **끝내기**는 신호를 보낸 뒤 1.5초 안에 끝나지 않으면 프로세스를 끝낸다(정상 끝내기가 시작됐으면 5초 더 기다린다) | 트레이 메뉴 넷과 아이콘 누르기 |
 | 창 다루기 (`src/window.rs`) | 창 핸들을 나눠 갖고 Win32로 보이기·숨기기. 숨긴 창은 egui가 다시 그리지 않으므로 egui 명령 대신 이것을 쓴다 | 숨긴 뒤 `Ctrl+C` 두 번·트레이로 다시 나오는지 |
 | 기록 (`src/history.rs`) | `history.jsonl` 읽기·쓰기, 같은 글의 마지막 기록 바꾸기, 남길 수 넘으면 오래된 것 지우기, 시작할 때 `history_days`일보다 오래된 것 지우기(시각을 읽지 못한 기록은 남김). 쓸 때는 `.part`에 쓴 뒤 바꿔 넣는다. 읽지 못하면(잠김, UTF-8 아님) 그 실행 동안 쓰지 않고(`read_only`), 읽지 못한 줄이 있으면 `history.jsonl.broken-<시각>.bak` 사본을 남긴 뒤 계속한다 | `cargo test`, 기록 패널 |
@@ -66,6 +67,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 | `src/` | 프로그램 코드(위 구성 요소) | 포함 |
 | `assets/` | 프로그램 자료(업데이트 노트, 아이콘 `icon/`) | 포함 |
 | `build.rs` | 실행 파일에 아이콘과 파일 정보(제품 이름)를 넣음 | 포함 |
+| `release-build.ps1` | 배포용 릴리스 빌드(exe에서 빌드한 PC의 경로 지우기) | 포함 |
 | `docs/` | 프로젝트 문서(가이드, 용어 사전, 변경 이력, 기준판 문서) | 포함 |
 | `docs_dev/` | 내부 보고서: `v<버전>/`, `stable/`, `proposal/`(계획서 포함), `archive/` | 포함 |
 | `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` | AI CLI가 따르는 규칙. 뒤의 둘은 `AGENTS.md`를 가리키기만 합니다 | 포함 |
@@ -117,6 +119,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 | `note` | 사람이 읽는 메모 |
 | `session_cmd` | 띄워 두기 명령(stream-json). 비어 있으면 번역마다 `cmd`를 새로 실행. 기본은 세 CLI 모두 |
 | `session_format` | 띄워 두기의 주고받는 형식. `claude`면 한 번 쓰고 새로 띄우며 나오는 대로 받음, `codex`면 `codex app-server`와 JSON-RPC로 주고받으며 한 번 쓰고 새로 띄움, 비면 Antigravity 형식 |
+| `image_cmd`, `image_input` | 이미지 번역 명령과 그림을 넘기는 방법(`stream_json`은 표준 입력, `arg`는 `{image}` 자리의 임시 파일). 비면 그 CLI로는 이미지를 번역하지 않음 |
 
 ### 창 상태 저장
 
@@ -170,8 +173,8 @@ eframe의 저장 기능(`persistence`)으로 창 위치·크기, egui 메모리(
 
 ## 5. 빌드와 시험
 
-- 빌드: `cargo build --release` → `target\release\cli-translator.exe`. 릴리스 빌드는 콘솔 창이 없습니다. 배포용은 `release-build.ps1`(아래 "배포")로 빌드해 exe에 빌드한 PC의 경로가 남지 않게 합니다.
-- 시험: `cargo test`. 긴 글 나누기(이어 붙이면 원문과 같음, 조각 길이, 문단 경계, 0이면 나누지 않음), 조각 번호와 앞 조각 문맥이 든 요청문, 문맥 끝부분 자르기, 번역 기록(더하기·바꾸기·넘침·다시 읽기·지우기, 임시 폴더에서), 자리 채우기, Antigravity의 추론 수준 빼기, Codex의 모델별 추론 수준 맞추기, 결과 정리, `VERSION`과 `Cargo.toml`의 버전 일치를 봅니다. AI CLI는 부르지 않습니다.
+- 빌드: `cargo build --release` → `target\release\cli-translator.exe`. 릴리스 빌드는 콘솔 창이 없습니다. 배포용은 `release-build.ps1`로 빌드해 exe에 빌드한 PC의 경로가 남지 않게 합니다.
+- 시험: `cargo test`. 긴 글 나누기(이어 붙이면 원문과 같음, 조각 길이, 문단 경계, 0이면 나누지 않음), 조각 번호와 앞 조각 문맥이 든 요청문, 문맥 끝부분 자르기, 번역 기록(더하기·바꾸기·넘침·다시 읽기·지우기, 임시 폴더에서), 자리 채우기, Antigravity의 추론 수준 빼기, Codex의 모델별 추론 수준 맞추기, 결과 정리, 끝난 조각 다시 쓰기와 다시 하기, 사용 한도 알아보기, 세 CLI의 띄워 두기 답 읽기, 용어집과 CSV, 문서 읽고 쓰기와 문단 안 서식, 그림 자르기, 설정 판 올리기, 업데이트 노트(순서·쉬운 말), `VERSION`과 `Cargo.toml`의 버전 일치를 봅니다. AI CLI는 부르지 않습니다.
 - 실제 번역: 디버그 빌드로 `TRANSLATOR_CONFIG_DIR=<임시 폴더>`(실제 설정·기록·창 상태 대신 그 폴더를 씀), `TRANSLATOR_DEBUG=1`(띄워 두기로 했는지, 입력 토큰), `TRANSLATOR_RUNNER=<id>`(CLI), `TRANSLATOR_CHUNK=<글자 수>`(긴 글 나누기), `TRANSLATOR_CONTEXT=<글자 수>`(조각 사이 문맥), `TRANSLATOR_PARALLEL=<수>`(긴 글 동시 번역) 환경 변수와 `--once "<글>"`(여러 문장을 `|`로 나누면 차례로 번역하고 하나마다 걸린 시간을 적음)을 주면 그 CLI로 번역해 출력합니다. `--file <문서> [결과 경로]`는 그 문서를 파일 번역해 결과 경로를 출력합니다(언어는 자동, 동시 실행 수는 설정). 설정 판이 낮으면 읽으면서 올려 저장하므로, 실제 설정을 건드리지 않으려면 `TRANSLATOR_CONFIG_DIR`을 함께 씁니다.
 - 설치된 Rust가 1.93이어서 egui는 0.33을 씁니다(0.38은 1.95 이상 필요). `.cargo/config.toml`의 설정으로 다른 의존성도 이 Rust에 맞는 버전을 고릅니다.
 
@@ -185,7 +188,7 @@ eframe의 저장 기능(`persistence`)으로 창 위치·크기, egui 메모리(
 - 사용 한도 문구는 CLI마다 다르고 업데이트로 바뀔 수 있습니다. 모르는 문구면 보통 실패로 보고 한 번 더 합니다.
 - `codex app-server`의 주고받는 형식은 Codex가 업데이트되면 바뀔 수 있습니다. 맞지 않으면 보통 방식으로 넘어갑니다.
 - 긴 글을 고쳐 나누는 자리가 밀리면 뒤 조각도 다시 번역합니다.
-- 실행 파일이 약 43MB입니다(언어 인식 모델 포함).
+- 실행 파일이 약 46MB입니다(언어 인식 모델 포함).
 
 ## 7. 해 보았지만 효과가 없었던 개선
 
