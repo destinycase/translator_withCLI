@@ -209,11 +209,11 @@ impl App {
         let (img_tx, img_rx) = channel();
 
         let ctx = cc.egui_ctx.clone();
-        crate::single::listen(move || ctx.request_repaint());
+        crate::single::listen(move || crate::window::wake(&ctx));
         let ctx = cc.egui_ctx.clone();
-        let tray = crate::tray::create(trig_tx.clone(), move || ctx.request_repaint());
+        let tray = crate::tray::create(trig_tx.clone(), move || crate::window::wake(&ctx));
         let ctx = cc.egui_ctx.clone();
-        let double_copy = DoubleCopy::start(trig_tx, move || ctx.request_repaint(), cfg.double_copy, cfg.double_copy_ms);
+        let double_copy = DoubleCopy::start(trig_tx, move || crate::window::wake(&ctx), cfg.double_copy, cfg.double_copy_ms);
         let tray_err = tray.as_ref().err().map(|e| format!("트레이 아이콘을 만들지 못했습니다: {e}"));
         let mut history = History::load();
         if cfg.history_max > 0 {
@@ -337,7 +337,7 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if busy {
-                        ui.add(egui::Spinner::new().size(16.0));
+                        theme::spinner(ui);
                     }
                     // 파일 이름이나 오류가 길면 줄이고, 마우스를 올리면 모두 보인다
                     let first = text.lines().next().filter(|l| !l.is_empty()).unwrap_or("준비됨");
@@ -444,10 +444,10 @@ impl App {
             let t = Instant::now();
             let r = runner::translate_long(&runner, &req, max_chars, context_chars, parallel, timeout, &cancel, &cache, |done, total, so_far| {
                 let _ = tx.send((generation, Msg::Progress(done, total, so_far.to_string())));
-                ctx.request_repaint();
+                crate::window::repaint_after(&ctx, Duration::ZERO);
             });
             let _ = tx.send((generation, Msg::Done(r, t.elapsed())));
-            ctx.request_repaint();
+            crate::window::wake(&ctx);
         });
     }
 
@@ -571,12 +571,12 @@ impl App {
                     self.last_edit = None;
                     self.start_translate(ctx, false);
                 } else {
-                    ctx.request_repaint_after(wait - t.elapsed());
+                    crate::window::repaint_after(ctx, wait - t.elapsed());
                 }
             }
         }
         if self.busy {
-            ctx.request_repaint_after(Duration::from_millis(200));
+            crate::window::repaint_after(ctx, Duration::from_millis(200));
         }
     }
 
@@ -680,7 +680,7 @@ impl App {
                         std::thread::spawn(move || {
                             let res = runner::fetch_models(&rc);
                             let _ = tx.send((rc.id.clone(), res));
-                            ctx.request_repaint();
+                            crate::window::wake(&ctx);
                         });
                     }
                 }
@@ -1168,7 +1168,7 @@ impl App {
                 (Arc::new(d), found)
             });
             let _ = tx.send((gen, FileMsg::Loaded(r)));
-            ctx.request_repaint();
+            crate::window::wake(&ctx);
         });
     }
 
@@ -1277,13 +1277,13 @@ impl App {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::doc::translate_file(&doc, &job, &out, &cancel, move |d, n| {
                     let _ = ptx.send((gen, FileMsg::Progress(d, n)));
-                    pctx.request_repaint();
+                    crate::window::repaint_after(&pctx, Duration::ZERO);
                 })
             }))
             .unwrap_or_else(|_| Err(anyhow::anyhow!("파일 번역 중 내부 오류가 났습니다")))
             .map(|_| out);
             let _ = tx.send((gen, FileMsg::Done(r, t.elapsed())));
-            ctx.request_repaint();
+            crate::window::wake(&ctx);
         });
     }
 
@@ -1362,7 +1362,7 @@ impl App {
                     }
                     let (d, n) = self.file.progress;
                     ui.add(egui::ProgressBar::new(if n > 0 { d as f32 / n as f32 } else { 0.0 }).desired_width(ui.available_width()).desired_height(theme::CONTROL_H).corner_radius(6.0).text(format!("{d}/{n} 문단")));
-                    ctx.request_repaint_after(Duration::from_millis(500));
+                    crate::window::repaint_after(ctx, Duration::from_millis(500));
                 } else {
                     let ready = self.file.doc.as_ref().is_some_and(|d| !d.segments.is_empty()) && !self.file.loading;
                     if theme::primary(ui, ready, "번역 시작").clicked() {
@@ -1417,11 +1417,12 @@ impl eframe::App for App {
                 crate::window::hide();
                 self.start_hidden = false;
             } else {
+                // 첫 화면 전이라 창이 아직 보이지 않으므로 window::repaint_after를 쓰지 않는다
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
-        // 고른 CLI가 띄워 두기를 쓰면 미리 띄운다(1초에 한 번만 확인)
-        if self.last_prewarm.elapsed() > Duration::from_secs(1) {
+        // 고른 CLI가 띄워 두기를 쓰면 미리 띄운다(1초에 한 번만 확인. 숨어 있을 때는 session::keep_warm이 한다)
+        if self.last_prewarm.elapsed() > Duration::from_secs(1) && crate::window::is_visible() {
             self.last_prewarm = Instant::now();
             crate::session::want(self.cfg.runner().filter(|r| self.installed.get(&r.id).copied().unwrap_or(true)));
         }
@@ -1429,11 +1430,11 @@ impl eframe::App for App {
         let rect = ctx.input(|i| i.viewport().outer_rect);
         if rect.is_some() && rect != self.last_rect {
             self.last_rect = rect;
-            ctx.request_repaint_after(Duration::from_millis(5500));
+            crate::window::repaint_after(ctx, Duration::from_millis(5500));
         }
         // 기록 패널 열고 닫기, 패널 너비 끌기 같은 마우스 조작 뒤에도 같은 이유로 한 번 더 그린다
         if ctx.input(|i| i.pointer.any_released()) {
-            ctx.request_repaint_after(Duration::from_millis(5500));
+            crate::window::repaint_after(ctx, Duration::from_millis(5500));
         }
         // 창 닫기 → 트레이로 숨김 (끝내기는 트레이 메뉴)
         if ctx.input(|i| i.viewport().close_requested()) && self.cfg.close_to_tray && !self.quitting && self._tray.is_some() {
@@ -1705,7 +1706,7 @@ impl App {
             }))
             .unwrap_or_else(|_| Err(anyhow::anyhow!("이미지 번역 중 내부 오류가 났습니다")));
             let _ = tx.send((gen, (r, t.elapsed(), false)));
-            ctx.request_repaint();
+            crate::window::wake(&ctx);
         });
     }
 
@@ -1734,7 +1735,7 @@ impl App {
             let t = Instant::now();
             let r = runner::translate(&runner, &req, timeout, &cancel).map(|tr| (String::new(), tr));
             let _ = tx.send((gen, (r, t.elapsed(), true)));
-            ctx.request_repaint();
+            crate::window::wake(&ctx);
         });
     }
 
@@ -1788,7 +1789,7 @@ impl App {
                         self.img.generation += 1;
                         self.img.message = "중지함".into();
                     }
-                    ctx.request_repaint_after(Duration::from_millis(200));
+                    crate::window::repaint_after(ctx, Duration::from_millis(200));
                 } else {
                     let label = if self.img.sel.is_some() { "고른 영역 번역" } else { "그림 전체 번역" };
                     if theme::primary(ui, has && can_image, label).clicked() {

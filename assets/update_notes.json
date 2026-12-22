@@ -2,6 +2,18 @@
   "about": "Shown in the app (Settings > 업데이트 노트), one tab per stable version, newest first. x.y means what changed on the way to x.y.1, since the stable version before it. Patches after a stable version add their points to the NEXT stable line's note; until that version is declared the app shows it as the current version's tab. Readers are ordinary users who do not program: say what they can now do, in everyday words, one short sentence or two per item. No technical terms (a test rejects the common ones), no small fixes nobody would notice.",
   "notes": [
     {
+      "version": "1.3",
+      "sections": [
+        {
+          "head": "컴퓨터에 부담이 줄었습니다",
+          "items": [
+            "창을 닫아 시계 옆에 두었을 때 컴퓨터가 쉬지 않고 일하던 문제를 고쳤습니다.",
+            "창이 닫혀 있는 동안 끝난 번역도 \"기록\"에 바로 남습니다."
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.2",
       "sections": [
         {

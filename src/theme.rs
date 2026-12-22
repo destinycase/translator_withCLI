@@ -109,6 +109,25 @@ pub fn swap_button(ui: &mut egui::Ui, hint: &str) -> egui::Response {
     r.on_hover_text(hint)
 }
 
+/// 일하는 중임을 알리는 도는 표시. 1초에 10번만 다시 그린다(egui의 `Spinner`는 쉬지 않고 다시 그린다).
+pub fn spinner(ui: &mut egui::Ui) {
+    const STEPS: usize = 10;
+    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::new(egui::WidgetType::ProgressIndicator));
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    crate::window::repaint_after(ui.ctx(), std::time::Duration::from_millis(1000 / STEPS as u64));
+    // 점 열 개가 둘러서고, 진한 점이 한 바퀴를 1초에 돈다
+    let head = (ui.input(|i| i.time) * STEPS as f64) as usize % STEPS;
+    let color = ui.visuals().strong_text_color();
+    for i in 0..STEPS {
+        let age = (head + STEPS - i) % STEPS;
+        let dir = egui::Vec2::angled(std::f32::consts::TAU * i as f32 / STEPS as f32 - std::f32::consts::FRAC_PI_2);
+        ui.painter().circle_filled(rect.center() + dir * 6.0, 1.4, color.gamma_multiply(1.0 - age as f32 * 0.09));
+    }
+}
+
 /// 위·아래 줄과 옆 패널의 틀
 pub fn bar_frame(ctx: &egui::Context, vertical: i8) -> egui::Frame {
     egui::Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(EDGE, vertical))
