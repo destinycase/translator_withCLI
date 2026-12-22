@@ -2,6 +2,19 @@
   "about": "Update notes, one per stable version (x.y means what changed on the way to x.y.1, since the stable version before it), newest first. Patches after a stable version add their points to the NEXT stable line's note; declaring that stable version finalizes it. Write what the user sees and does differently, not how it was built.",
   "notes": [
     {
+      "version": "1.2",
+      "title": "1.2",
+      "sections": [
+        {
+          "head": "속도",
+          "items": [
+            "Claude 번역이 빨라졌습니다. 번역이 끝나기를 기다리지 않고 나온 글부터 보입니다.",
+            "긴 글은 여러 조각을 동시에 번역합니다. 설정의 \"긴 글 동시 번역(조각)\"을 1로 바꾸면 차례로 번역해 용어와 말투가 더 고릅니다."
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.1",
       "title": "1.1",
       "sections": [

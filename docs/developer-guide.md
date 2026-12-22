@@ -19,7 +19,7 @@
 1. 사용자가 원문 칸에 쓰거나, `Ctrl+C` 두 번·트레이 메뉴·**붙여넣고 번역**으로 클립보드 글이 들어옵니다.
 2. 자동 번역이면 입력이 멈춘 뒤(기본 0.7초) 시작합니다. 같은 글·언어·CLI·모델·추론 수준으로 이미 번역했으면 다시 부르지 않습니다.
 3. 언어 인식이 원문 언어와 확신도를 구하고, 번역 언어를 정합니다(원문이 주 언어면 보조 언어, 아니면 주 언어).
-4. 원문이 `chunk_chars`보다 길면 실행기가 조각으로 나눕니다(빈 줄 → 줄 → 문장 끝 → 글자 순으로 끊을 곳을 찾고, 조각을 이으면 원문과 같습니다). 조각마다 앞뒤 공백을 떼어 두었다가 번역 뒤에 다시 붙이므로 문단 사이의 빈 줄이 남습니다. 조각은 차례로 번역하며, 두 번째 조각부터는 바로 앞 조각의 원문과 번역 끝부분(`chunk_context_chars`자, 줄이나 문장 시작부터 자름)을 `<prev_src>`, `<prev_translation>`으로 요청문의 본문 앞에 넣어 용어·말투를 잇게 합니다(다시 번역하지 말라고 적음). 끝날 때마다 지금까지의 번역을 화면에 보냅니다. 실행기가 요청문을 만들고, 고른 CLI 묶음의 명령에서 자리를 채워 CLI를 실행합니다. 진행 중인 앞 번역이 있으면 그 프로세스 트리를 끊습니다.
+4. 원문이 `chunk_chars`보다 길면 실행기가 조각으로 나눕니다(빈 줄 → 줄 → 문장 끝 → 글자 순으로 끊을 곳을 찾고, 조각을 이으면 원문과 같습니다). 조각마다 앞뒤 공백을 떼어 두었다가 번역 뒤에 다시 붙이므로 문단 사이의 빈 줄이 남습니다. 조각은 `chunk_parallel`개씩 동시에 번역하고, 두 번째 조각부터는 바로 앞 조각의 원문 끝부분(`chunk_context_chars`자, 줄이나 문장 시작부터 자름)을 `<prev_src>`로 요청문의 본문 앞에 넣습니다. `chunk_parallel`이 1이면 차례로 번역하며 앞 조각의 번역 끝부분도 `<prev_translation>`으로 넣어 용어·말투를 잇게 합니다. 글이 나올 때마다 앞에서부터 이어진 데까지(`joined_so_far`)를 화면에 보냅니다. 실행기가 요청문을 만들고, 고른 CLI 묶음의 명령에서 자리를 채워 CLI를 실행합니다. 진행 중인 앞 번역이 있으면 그 프로세스 트리를 끊습니다.
 5. CLI의 답(표준 출력 또는 `{last}` 파일)을 결과 정리 후 번역 칸에 보여 주고, 번역 기록에 남깁니다. 실패·시간 초과면 상태 줄에 이유를 보여 주고 기록하지 않습니다.
 
 번역은 별도 스레드에서 돌고, 결과는 채널로 화면에 전해집니다. 번역마다 번호(`generation`)를 붙여, 늦게 도착한 앞 번역의 결과는 버립니다.
@@ -33,7 +33,7 @@
 | 언어 인식 (`src/lang.rs`) | 지원 언어 목록, 자동 감지, 대상 언어 결정 | 언어를 더하면 `Cargo.toml`의 `lingua` 기능 목록도 더한다 |
 | 실행기 (`src/runner.rs`) | 요청문, 자리 채우기, 프로세스 실행·취소·시간 제한, 결과 정리, 모델 목록 받기 | `cargo test`와 CLI 셋 모두 `--once`로 실제 번역 |
 | 단축키 (`src/hotkey.rs`) | `Ctrl+C` 두 번 감지(키 상태를 15ms마다 살핀다. 훅을 걸지 않아 다른 프로그램의 `Ctrl+C`를 막지 않는다) | 다른 프로그램에서 두 번 눌러 번역되는지 |
-| 띄워 두기 (`src/session.rs`) | 띄워 둔 CLI 하나와 미리 띄우기·새로 띄우기·끝내기 | `TRANSLATOR_DEBUG=1`로 `--once` |
+| 띄워 두기 (`src/session.rs`) | 미리 띄워 둔 CLI 하나(Claude, Antigravity), 나오는 대로 받기, 미리 띄우기·새로 띄우기·끝내기 | `TRANSLATOR_DEBUG=1`로 `--once` |
 | 하나만 실행 (`src/single.rs`) | 이름 붙은 뮤텍스·이벤트로 둘째 실행을 막고 첫 창을 부름 | 두 번 실행 |
 | 파일 번역 (`src/doc.rs`) | docx·pptx·pdf에서 번역할 문단 꺼내기, 번역한 글로 새 파일 쓰기, 기본 저장 경로. 병렬 번역은 `runner::translate_segments` | `cargo test`(docx·pptx 왕복, PDF 문단 잇기), `--file` |
 | 자동 실행 (`src/autostart.rs`) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`의 `translator_withCLI` 값 쓰기·지우기. 값은 `"<exe>" --hidden`. 시작할 때 적힌 exe가 없어졌을 때만 지금 exe로 고친다 | 설정 창에서 켜고 끄기, `--hidden` 실행 |
@@ -79,7 +79,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 
 | 항목 | 뜻 |
 | --- | --- |
-| `config_version` | 설정 판 번호. 기본값에 항목을 더하거나 바꾸면 올립니다. 파일의 번호가 낮으면 프로그램이 `Config::migrate`의 단계대로 고치고, 고치기 전의 파일을 `config.json.before-v<번호>.bak`으로 남긴 뒤 다시 씁니다. 판 3: Claude 모델이 예전 기본값 `claude-haiku-5-5`이면 `claude-sonnet-5-5`로. 판 4: `hotkey` 항목을 없앰(읽을 때 무시, 다시 쓸 때 빠짐), `chunk_chars`를 더함. 판 5: `chunk_context_chars`를 더함. 판 6: 예전 기본 agy 명령이면 `session_cmd`를 채움. 판 7: 예전 기본 agy 명령·`session_cmd`에 `--settings AGY_DENY`(도구 거부 규칙)를 더함. 설정 파일이 **없을 때만** 처음 실행으로 보고 기본값을 저장합니다. 읽지 못하거나(잠김, UTF-8 아님) 형식이 틀리면 원본은 그대로 두고 `config.json.broken-<시각>.bak` 사본을 남긴 뒤, 기본값으로 시작하되 그 실행 동안 저장을 막고(`SAVE_BLOCKED`) 화면에 알립니다. 저장은 `.part`에 쓴 뒤 바꿔 넣습니다 |
+| `config_version` | 설정 판 번호. 기본값에 항목을 더하거나 바꾸면 올립니다. 파일의 번호가 낮으면 프로그램이 `Config::migrate`의 단계대로 고치고, 고치기 전의 파일을 `config.json.before-v<번호>.bak`으로 남긴 뒤 다시 씁니다. 판 3: Claude 모델이 예전 기본값 `claude-haiku-5-5`이면 `claude-sonnet-5-5`로. 판 4: `hotkey` 항목을 없앰(읽을 때 무시, 다시 쓸 때 빠짐), `chunk_chars`를 더함. 판 5: `chunk_context_chars`를 더함. 판 6: 예전 기본 agy 명령이면 `session_cmd`를 채움. 판 7: 예전 기본 agy 명령·`session_cmd`에 `--settings AGY_DENY`(도구 거부 규칙)를 더함. 판 8: 비어 있는 claude·codex의 `image_cmd`를 채움. 판 9: 예전 기본 claude 명령이면 `session_cmd`·`session_format`을 채움. 설정 파일이 **없을 때만** 처음 실행으로 보고 기본값을 저장합니다. 읽지 못하거나(잠김, UTF-8 아님) 형식이 틀리면 원본은 그대로 두고 `config.json.broken-<시각>.bak` 사본을 남긴 뒤, 기본값으로 시작하되 그 실행 동안 저장을 막고(`SAVE_BLOCKED`) 화면에 알립니다. 저장은 `.part`에 쓴 뒤 바꿔 넣습니다 |
 | `active_runner` | 고른 CLI의 `id` |
 | `close_to_tray` | 창을 닫으면 트레이로 숨김 |
 | `history_max` | 남길 번역 기록 수(0이면 남기지 않음) |
@@ -87,6 +87,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 | `primary_lang`, `secondary_lang` | 주 언어, 보조 언어(언어 코드) |
 | `chunk_chars` | 긴 글 나누기 기준 글자 수(기본 2000, 0이면 나누지 않음) |
 | `chunk_context_chars` | 다음 조각에 함께 보낼 앞 조각 끝부분의 길이(원문·번역 각각, 기본 500, 0이면 보내지 않음) |
+| `chunk_parallel` | 긴 글에서 동시에 번역할 조각 수(기본 3, 1~8. 1이면 차례로) |
 | `file_parallel` | 파일 번역에서 동시에 돌릴 CLI 수(기본 3, 1~8) |
 | `file_out_dir` | 파일 번역 결과의 기본 저장 폴더. 비면 원본 파일이 있는 폴더 |
 | `double_copy`, `double_copy_ms` | `Ctrl+C` 두 번 사용과 간격 |
@@ -107,7 +108,8 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 | `effort`, `effort_args`, `efforts`, `efforts_by_model` | 추론 수준. 고른 값, 옵션, 고를 수 있는 값, 모델별 값. 고를 값이 없으면(Antigravity) 옵션을 뺍니다 |
 | `env` | 실행할 때 더할 환경 변수 |
 | `note` | 사람이 읽는 메모 |
-| `session_cmd` | 띄워 두기 명령(stream-json). 비어 있으면 번역마다 `cmd`를 새로 실행. 기본은 Antigravity만 |
+| `session_cmd` | 띄워 두기 명령(stream-json). 비어 있으면 번역마다 `cmd`를 새로 실행. 기본은 Claude와 Antigravity |
+| `session_format` | 띄워 두기의 주고받는 형식. `claude`면 한 번 쓰고 새로 띄우며 나오는 대로 받음, 비면 Antigravity 형식 |
 
 ### 창 상태 저장
 
@@ -123,7 +125,9 @@ eframe의 저장 기능(`persistence`)으로 창 위치·크기, egui 메모리(
 
 ### 띄워 두고 번역 (`src/session.rs`)
 
-CLI 설정에 `session_cmd`가 있으면(기본은 Antigravity만) 그 명령을 한 번 띄워 두고, 번역마다 표준 입력으로 `{"event":"user","message":{"content":"<요청문>"}}` 한 줄을 보낸 뒤 `{"event":"result",...}` 줄의 `response`를 결과로 씁니다. agy는 실행마다 로그인 확인·모델 목록 받기에 약 4초를 쓰므로 이것을 없애려는 것입니다.
+**Claude**(`session_format` = `claude`): 보통 명령과 같은 권한(`--tools ""`)에 `--input-format stream-json --include-partial-messages`를 더해 미리 띄워 둡니다. 번역할 때 `{"type":"user",...}` 한 줄을 보내고, `text_delta`를 이어 붙여 나오는 대로 화면에 넘기고, `result` 줄의 글을 결과로 씁니다. 한 번 쓰면 끝내고(취소·실패 포함) 바로 새로 띄우므로 대화가 쌓이지 않습니다. 긴 글을 동시에 번역하면 첫 조각이 띄워 둔 것을 쓰고 나머지는 그때 새로 띄웁니다.
+
+**Antigravity**: CLI 설정에 `session_cmd`가 있으면 그 명령을 한 번 띄워 두고, 번역마다 표준 입력으로 `{"event":"user","message":{"content":"<요청문>"}}` 한 줄을 보낸 뒤 `{"event":"result",...}` 줄의 `response`를 결과로 씁니다. agy는 실행마다 로그인 확인·모델 목록 받기에 약 4초를 쓰므로 이것을 없애려는 것입니다.
 
 - 미리 띄우기: 화면이 1초에 한 번, 고른 CLI에 맞는 것이 없으면 띄웁니다. 번역 중(`BUSY`)에는 띄우지 않습니다. 모델을 바꾸면 명령이 달라지므로 새로 띄웁니다.
 - 도구 막기: `--settings AGY_DENY`의 거부 규칙(`command(*)`, `write_file(*)`, `read_file(*)`, `mcp(*)`, `read_url(*)`, `execute_url(*)`, `download_url(*)`). 이번 실행에만 적용되고 agy 설정 파일에 저장되지 않습니다. 시험: 이 규칙으로 파일 만들기·셸 명령·파일 읽기가 모두 거부되고 번역은 됩니다.
@@ -154,7 +158,7 @@ CLI 설정에 `session_cmd`가 있으면(기본은 Antigravity만) 그 명령을
 
 - 빌드: `cargo build --release` → `target\release\cli-translator.exe`. 릴리스 빌드는 콘솔 창이 없습니다. 배포용은 `release-build.ps1`(아래 "배포")로 빌드해 exe에 빌드한 PC의 경로가 남지 않게 합니다.
 - 시험: `cargo test`. 긴 글 나누기(이어 붙이면 원문과 같음, 조각 길이, 문단 경계, 0이면 나누지 않음), 조각 번호와 앞 조각 문맥이 든 요청문, 문맥 끝부분 자르기, 번역 기록(더하기·바꾸기·넘침·다시 읽기·지우기, 임시 폴더에서), 자리 채우기, Antigravity의 추론 수준 빼기, Codex의 모델별 추론 수준 맞추기, 결과 정리, `VERSION`과 `Cargo.toml`의 버전 일치를 봅니다. AI CLI는 부르지 않습니다.
-- 실제 번역: 디버그 빌드로 `TRANSLATOR_CONFIG_DIR=<임시 폴더>`(실제 설정·기록·창 상태 대신 그 폴더를 씀), `TRANSLATOR_DEBUG=1`(띄워 두기로 했는지, 입력 토큰), `TRANSLATOR_RUNNER=<id>`(CLI), `TRANSLATOR_CHUNK=<글자 수>`(긴 글 나누기), `TRANSLATOR_CONTEXT=<글자 수>`(조각 사이 문맥) 환경 변수와 `--once "<글>"`(여러 문장을 `|`로 나누면 차례로 번역하고 하나마다 걸린 시간을 적음)을 주면 그 CLI로 번역해 출력합니다. `--file <문서> [결과 경로]`는 그 문서를 파일 번역해 결과 경로를 출력합니다(언어는 자동, 동시 실행 수는 설정). 설정 판이 낮으면 읽으면서 올려 저장하므로, 실제 설정을 건드리지 않으려면 `TRANSLATOR_CONFIG_DIR`을 함께 씁니다.
+- 실제 번역: 디버그 빌드로 `TRANSLATOR_CONFIG_DIR=<임시 폴더>`(실제 설정·기록·창 상태 대신 그 폴더를 씀), `TRANSLATOR_DEBUG=1`(띄워 두기로 했는지, 입력 토큰), `TRANSLATOR_RUNNER=<id>`(CLI), `TRANSLATOR_CHUNK=<글자 수>`(긴 글 나누기), `TRANSLATOR_CONTEXT=<글자 수>`(조각 사이 문맥), `TRANSLATOR_PARALLEL=<수>`(긴 글 동시 번역) 환경 변수와 `--once "<글>"`(여러 문장을 `|`로 나누면 차례로 번역하고 하나마다 걸린 시간을 적음)을 주면 그 CLI로 번역해 출력합니다. `--file <문서> [결과 경로]`는 그 문서를 파일 번역해 결과 경로를 출력합니다(언어는 자동, 동시 실행 수는 설정). 설정 판이 낮으면 읽으면서 올려 저장하므로, 실제 설정을 건드리지 않으려면 `TRANSLATOR_CONFIG_DIR`을 함께 씁니다.
 - 설치된 Rust가 1.93이어서 egui는 0.33을 씁니다(0.38은 1.95 이상 필요). `.cargo/config.toml`의 설정으로 다른 의존성도 이 Rust에 맞는 버전을 고릅니다.
 
 ## 6. 알려진 제약
@@ -163,7 +167,8 @@ CLI 설정에 `session_cmd`가 있으면(기본은 Antigravity만) 그 명령을
 - 번역 기록은 쓸 때마다 파일 전체를 다시 씁니다. 수천 개를 넘기면 느려질 수 있습니다.
 - 트레이로 숨긴 동안에는 화면이 다시 그려지지 않습니다. `Ctrl+C` 두 번·트레이 처리기가 창을 먼저 띄운 뒤 신호를 보냅니다.
 - 파일 번역: 한 문단 안의 글자 모양이 여러 가지면 첫 모양으로 통일됩니다. 문단 안의 줄바꿈·탭 자리는 번역 뒤 사라질 수 있습니다. PDF는 글만 남고, 표는 칸마다 문단이 됩니다. 차트·SmartArt·도형 안 WordArt의 글은 번역하지 않습니다. 옛 형식(.doc, .ppt)은 받지 않습니다.
-- 긴 글의 조각은 하나씩 차례로 번역합니다(동시에 보내지 않음). 조각이 많으면 오래 걸립니다. 앞 조각의 끝부분만 넘기므로, 훨씬 앞에서 정한 용어는 이어지지 않을 수 있습니다.
+- 긴 글을 동시에 번역하면 앞 조각의 번역을 참고하지 못해 조각마다 용어·말투가 조금 다를 수 있습니다. 차례로 번역해도 앞 조각의 끝부분만 넘기므로, 훨씬 앞에서 정한 용어는 이어지지 않을 수 있습니다.
+- 나오는 대로 보여 주기는 Claude만 됩니다. 창이 숨어 있으면 화면을 그리지 않아 미리 띄우기도 돌지 않으므로, 20분 넘게 쉬면 첫 번역은 새로 띄웁니다.
 - 자동 번역이 켜져 있으면 긴 글을 고칠 때마다 처음부터 다시 번역합니다.
 - 실행 파일이 약 43MB입니다(언어 인식 모델 포함).
 - 업데이트 노트를 띄우는 화면이 아직 없습니다.

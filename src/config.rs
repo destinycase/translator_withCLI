@@ -30,6 +30,8 @@ pub struct Runner {
     pub note: String,
     /// 한 번 띄워 두고 번역마다 한 줄(stream-json)씩 보낼 명령. 비어 있으면 번역마다 `cmd`를 새로 실행한다.
     pub session_cmd: Vec<String>,
+    /// 띄워 두기의 주고받는 형식: ""(Antigravity, 여러 번 다시 씀) 또는 "claude"(한 번 쓰고 새로 띄움, 나오는 대로 받음)
+    pub session_format: String,
     /// 이미지 번역 명령. 비어 있으면 이 CLI로는 이미지를 번역하지 않는다. `{image}`는 이미지 파일 경로
     pub image_cmd: Vec<String>,
     /// 이미지를 넘기는 방법: "arg"(`{image}` 파일 경로를 명령에) 또는 "stream_json"(표준 입력에 base64로, Claude)
@@ -56,6 +58,7 @@ impl Default for Runner {
             env: BTreeMap::new(),
             note: String::new(),
             session_cmd: vec![],
+            session_format: String::new(),
             image_cmd: vec![],
             image_input: String::new(),
         }
@@ -114,6 +117,8 @@ pub struct Config {
     pub chunk_chars: usize,
     /// 긴 글: 다음 조각에 함께 보낼 앞 조각의 끝부분 길이(원문·번역 각각). 0이면 보내지 않음
     pub chunk_context_chars: usize,
+    /// 긴 글: 동시에 번역할 조각 수 (1~8). 1이면 차례로 번역하며 앞 조각의 번역을 이어 받는다
+    pub chunk_parallel: usize,
     /// 파일 번역: 동시에 돌릴 CLI 수 (1~8)
     pub file_parallel: usize,
     /// 파일 번역: 결과를 저장할 폴더. 비면 원본 파일이 있는 폴더
@@ -124,7 +129,7 @@ pub struct Config {
 static SAVE_BLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LOAD_WARNING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-pub const CONFIG_VERSION: u32 = 8;
+pub const CONFIG_VERSION: u32 = 9;
 
 /// Antigravity가 번역 중에 명령 실행·파일 읽고 쓰기·MCP·웹 도구를 쓰지 못하게 하는 이번 실행만의 설정.
 /// (`--mode plan`, `--sandbox`로는 막히지 않았다. 사용자의 agy 설정 파일에는 저장되지 않는다.)
@@ -136,6 +141,22 @@ fn agy_cmd_v6() -> Vec<String> {
 }
 fn agy_session_v6() -> Vec<String> {
     s(&["agy", "{model_args}", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "-p="])
+}
+
+fn claude_cmd() -> Vec<String> {
+    s(&[
+        "claude", "-p", "--output-format", "text", "--tools", "",
+        "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
+        "{model_args}", "{effort_args}",
+    ])
+}
+
+/// Claude 띄워 두기: 보통 명령과 같은 권한(도구 없음)으로, 글을 표준 입력(stream-json)으로 기다린다
+fn claude_session_cmd() -> Vec<String> {
+    s(&[
+        "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+        "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "{model_args}", "{effort_args}",
+    ])
 }
 
 /// Claude 이미지 번역: 도구를 끈 채, 이미지를 표준 입력(stream-json)에 base64로 넣는다
@@ -164,11 +185,7 @@ impl Default for Config {
         let claude = Runner {
             id: "claude".into(),
             name: "Claude".into(),
-            cmd: s(&[
-                "claude", "-p", "--output-format", "text", "--tools", "",
-                "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
-                "{model_args}", "{effort_args}",
-            ]),
+            cmd: claude_cmd(),
             stdin: true,
             model: "claude-sonnet-5-5".into(),
             model_args: s(&["--model", "{model}"]),
@@ -178,6 +195,8 @@ impl Default for Config {
             efforts: five.clone(),
             env: BTreeMap::from([("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into())]),
             note: "도구를 모두 끄고(--tools \"\") 글만 받는다.".into(),
+            session_cmd: claude_session_cmd(),
+            session_format: "claude".into(),
             image_cmd: claude_image_cmd(),
             image_input: "stream_json".into(),
             ..Default::default()
@@ -240,6 +259,7 @@ impl Default for Config {
             secondary_lang: "en".into(),
             chunk_chars: 2000,
             chunk_context_chars: 500,
+            chunk_parallel: 3,
             file_parallel: 3,
             file_out_dir: String::new(),
             double_copy: true,
@@ -379,6 +399,15 @@ impl Config {
                 }
             }
         }
+        // 판 9: Claude를 띄워 두고 번역. 기본 명령을 그대로 쓰던 경우만 채운다. 긴 글 동시 번역(chunk_parallel)은 없으면 기본값
+        if self.config_version < 9 {
+            if let Some(r) = self.runners.iter_mut().find(|r| r.id == "claude") {
+                if r.cmd == claude_cmd() && r.session_cmd.is_empty() {
+                    r.session_cmd = claude_session_cmd();
+                    r.session_format = "claude".into();
+                }
+            }
+        }
         self.config_version = CONFIG_VERSION;
     }
 
@@ -499,6 +528,24 @@ mod tests {
         c.runners[0].model = "claude-opus-5-5".into();
         c.migrate();
         assert_eq!(c.runners[0].model, "claude-opus-5-5");
+    }
+
+    #[test]
+    fn migrate_v9_fills_claude_session_only_for_default_cmd() {
+        let mut c = Config::default();
+        c.config_version = 8;
+        c.runners[0].session_cmd.clear();
+        c.runners[0].session_format.clear();
+        let mut custom = c.clone();
+        custom.runners[0].cmd.push("--mine".into());
+        c.migrate();
+        custom.migrate();
+        assert_eq!(c.runners[0].session_cmd, claude_session_cmd());
+        assert_eq!(c.runners[0].session_format, "claude");
+        assert!(custom.runners[0].session_cmd.is_empty());
+        // 띄워 두기도 도구 없이
+        let i = claude_session_cmd().iter().position(|a| a == "--tools").unwrap();
+        assert_eq!(claude_session_cmd()[i + 1], "");
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 ## 프로젝트
 
-입력한 글의 언어를 자동으로 알아내서, PC에 설치된 상용 AI CLI(Claude Code, Codex CLI, Antigravity)로 번역하는 Windows용 Rust(egui) 프로그램이다. 화면은 DeepL 데스크톱 앱을 참고했다. 사용자는 글을 직접 입력하거나, `Ctrl+C` 두 번이나 트레이 메뉴로 클립보드 글을 번역한다. 긴 글은 나눠서 차례로 번역한다. CLI별 모델·추론 수준 선택은 TL_UI 프로젝트(`tlui.config.json`의 `runners`)와 같은 구조를 쓴다.
+입력한 글의 언어를 자동으로 알아내서, PC에 설치된 상용 AI CLI(Claude Code, Codex CLI, Antigravity)로 번역하는 Windows용 Rust(egui) 프로그램이다. 화면은 DeepL 데스크톱 앱을 참고했다. 사용자는 글을 직접 입력하거나, `Ctrl+C` 두 번이나 트레이 메뉴로 클립보드 글을 번역한다. 긴 글은 나눠서 동시에(설정에 따라 차례로) 번역한다. CLI별 모델·추론 수준 선택은 TL_UI 프로젝트(`tlui.config.json`의 `runners`)와 같은 구조를 쓴다.
 
 ## 반드시 지킬 것
 

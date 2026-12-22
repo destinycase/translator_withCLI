@@ -24,7 +24,8 @@ pub struct Request {
     pub fallback_english: String,
     /// 긴 글을 나눴을 때 (몇 번째, 모두 몇 개). 1부터 센다
     pub part: Option<(usize, usize)>,
-    /// 긴 글: 바로 앞 조각의 끝부분 (원문, 그 번역). 용어·말투를 잇기 위한 참고
+    /// 긴 글: 바로 앞 조각의 끝부분 (원문, 그 번역). 용어·말투를 잇기 위한 참고.
+    /// 동시에 번역할 때는 앞 번역이 아직 없으므로 번역이 빈 글이다
     pub context: Option<(String, String)>,
     /// 파일 번역: 글이 `⟦번호⟧`로 시작하는 문단들로 되어 있다
     pub segmented: bool,
@@ -50,6 +51,11 @@ pub fn build_prompt(r: &Request) -> String {
             ""
         },
         context = match &r.context {
+            Some((src, tr)) if tr.is_empty() => format!(
+                "For reference only, here is the end of the previous part of the source. Use it to understand the context \
+                 (who or what is meant, tone, formality). Do not translate it or include it in your output.\n\
+                 <prev_src>\n{src}\n</prev_src>\n"
+            ),
             Some((src, tr)) => format!(
                 "For consistency, here is the end of the previous part and how it was translated. \
                  Keep the same terms, names, tone and politeness level, and continue naturally from it. \
@@ -177,14 +183,19 @@ fn wait_with_timeout(child: &mut Child, timeout: Duration) -> Result<std::proces
 const SESSION_NOTE: &str = "Earlier messages in this conversation are unrelated requests. Do not use their content or style; follow only the instructions below.";
 
 pub fn translate(r: &Runner, req: &Request, timeout: Duration, cancel: &Cancel) -> Result<String> {
+    translate_partial(r, req, timeout, cancel, &mut |_| {})
+}
+
+/// 한 번 번역한다. 나오는 대로 받을 수 있는 CLI면 `partial(지금까지의 글)`을 부른다.
+fn translate_partial(r: &Runner, req: &Request, timeout: Duration, cancel: &Cancel, partial: &mut dyn FnMut(&str)) -> Result<String> {
     if cancel.is_cancelled() {
         bail!("취소됨");
     }
     let prompt = build_prompt(req);
     if !r.session_cmd.is_empty() {
         // 띄워 둔 CLI로 먼저 해 보고, 취소가 아닌 실패면 보통 방식으로 한 번 더 한다
-        let p = format!("{SESSION_NOTE}\n{prompt}");
-        match crate::session::translate(r, &p, timeout, cancel) {
+        let p = if crate::session::once(r) { prompt.clone() } else { format!("{SESSION_NOTE}\n{prompt}") };
+        match crate::session::translate(r, &p, timeout, cancel, partial) {
             Ok(t) => return Ok(t),
             Err((e, _)) if cancel.is_cancelled() => return Err(e),
             Err((e, false)) => return Err(e),
@@ -340,40 +351,118 @@ pub fn tail_chars(s: &str, n: usize) -> String {
     chars[cut..].iter().collect::<String>().trim().to_string()
 }
 
-/// 긴 글이면 나눠서 차례로 번역한다. 조각마다 `progress(끝난 수, 모두, 지금까지의 번역)`를 부른다.
+/// 화면에 보일 글: 앞에서부터 이어진 데까지. 끝나지 않은 첫 조각은 나온 만큼만 넣고 거기서 멈춘다
+/// (뒤 조각이 먼저 끝나도 빈 곳을 건너뛰어 보이지 않게).
+fn joined_so_far(chunks: &[String], got: &[(String, bool)]) -> String {
+    let mut out = String::new();
+    for (c, (t, done)) in chunks.iter().zip(got) {
+        let (lead, core, trail) = split_ws(c);
+        out.push_str(lead);
+        if core.is_empty() {
+            continue;
+        }
+        out.push_str(t);
+        if !done {
+            break;
+        }
+        out.push_str(trail);
+    }
+    out.trim().to_string()
+}
+
+/// 글을 번역한다. 길면 조각으로 나눠 `parallel`개씩 동시에 번역한다(1이면 차례로, 앞 조각의 번역을 이어 받으며).
+/// 글이 나올 때마다 `progress(끝난 조각 수, 모두, 지금까지의 번역)`를 부른다.
+#[allow(clippy::too_many_arguments)]
 pub fn translate_long(
     r: &Runner,
     req: &Request,
     max_chars: usize,
     context_chars: usize,
+    parallel: usize,
     timeout: Duration,
     cancel: &Cancel,
-    mut progress: impl FnMut(usize, usize, &str),
+    progress: impl Fn(usize, usize, &str) + Sync,
 ) -> Result<String> {
+    use std::sync::atomic::AtomicUsize;
     let chunks = split_chunks(&req.text, max_chars);
     if chunks.len() == 1 {
-        return translate(r, req, timeout, cancel);
+        return translate_partial(r, req, timeout, cancel, &mut |t| progress(0, 1, &clean(t)));
     }
     // 빈 조각(공백뿐)은 번역하지 않으므로 번호는 본문이 있는 조각만 센다
-    let total = chunks.iter().filter(|c| !c.trim().is_empty()).count();
-    let mut out = String::new();
-    let mut done = 0;
-    let mut prev: Option<(String, String)> = None;
-    for c in &chunks {
-        let (lead, core, trail) = split_ws(c);
-        out.push_str(lead);
-        if !core.is_empty() {
-            let context = prev.as_ref().filter(|_| context_chars > 0).map(|(s, t)| (tail_chars(s, context_chars), tail_chars(t, context_chars)));
-            let part = Request { text: core.to_string(), part: Some((done + 1, total)), context, ..req.clone() };
-            let t = translate(r, &part, timeout, cancel).with_context(|| format!("{}/{}번째 조각", done + 1, total))?;
-            out.push_str(&t);
-            prev = Some((core.to_string(), t));
-            done += 1;
+    let work: Vec<usize> = (0..chunks.len()).filter(|&i| !chunks[i].trim().is_empty()).collect();
+    let total = work.len();
+    let workers = parallel.clamp(1, 8).min(total.max(1));
+    // 조각마다 (지금까지의 번역, 끝났는지)
+    let got: Mutex<Vec<(String, bool)>> = Mutex::new(vec![(String::new(), false); chunks.len()]);
+    let update = |i: usize, t: String, done: bool| {
+        // 잠근 채로 알려야 늦은 소식이 새 소식을 덮지 않는다
+        let mut g = got.lock().unwrap();
+        g[i] = (t, done);
+        let n = g.iter().filter(|x| x.1).count();
+        progress(n, total, &joined_so_far(&chunks, &g));
+    };
+    let next = AtomicUsize::new(0);
+    let running = AtomicUsize::new(workers);
+    let first_err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
+    let cancels: Vec<Cancel> = (0..workers).map(|_| Cancel::default()).collect();
+    std::thread::scope(|scope| {
+        for my in &cancels {
+            let (work, chunks, got, update, next, running, first_err, cancels) = (&work, &chunks, &got, &update, &next, &running, &first_err, &cancels);
+            scope.spawn(move || {
+                struct Finish<'a>(&'a AtomicUsize);
+                impl Drop for Finish<'_> {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                let _f = Finish(running);
+                loop {
+                    let k = next.fetch_add(1, Ordering::SeqCst);
+                    if k >= total || my.is_cancelled() {
+                        return;
+                    }
+                    let i = work[k];
+                    let context = (k > 0 && context_chars > 0).then(|| {
+                        let p = work[k - 1];
+                        // 차례로 할 때만 앞 조각의 번역이 있다
+                        let tr = if workers == 1 { tail_chars(&got.lock().unwrap()[p].0, context_chars) } else { String::new() };
+                        (tail_chars(&chunks[p], context_chars), tr)
+                    });
+                    let part = Request { text: chunks[i].trim().to_string(), part: Some((k + 1, total)), context, ..req.clone() };
+                    match translate_partial(r, &part, timeout, my, &mut |t| update(i, clean(t), false)) {
+                        Ok(t) => update(i, t, true),
+                        Err(e) => {
+                            let mut fe = first_err.lock().unwrap();
+                            if fe.is_none() && !my.is_cancelled() {
+                                *fe = Some(e.context(format!("{}/{}번째 조각", k + 1, total)));
+                            }
+                            drop(fe);
+                            cancels.iter().for_each(|c| c.kill());
+                            return;
+                        }
+                    }
+                }
+            });
         }
-        out.push_str(trail);
-        progress(done, total, &out);
+        // 중지를 일꾼들에게 전한다
+        while running.load(Ordering::SeqCst) > 0 {
+            if cancel.is_cancelled() {
+                cancels.iter().for_each(|c| c.kill());
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    });
+    if cancel.is_cancelled() {
+        bail!("취소됨");
     }
-    Ok(out.trim().to_string())
+    if let Some(e) = first_err.into_inner().unwrap() {
+        return Err(e);
+    }
+    let got = got.into_inner().unwrap();
+    if work.iter().any(|&i| !got[i].1) {
+        bail!("번역하지 못한 조각이 있습니다");
+    }
+    Ok(joined_so_far(&chunks, &got))
 }
 
 /// 파일 번역: 문단 목록을 묶음으로 나눠 여러 CLI를 동시에 돌려 번역한다.
@@ -752,6 +841,16 @@ pub fn fetch_models(r: &Runner) -> Result<(Vec<String>, std::collections::BTreeM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joins_only_up_to_first_unfinished() {
+        let chunks: Vec<String> = ["A\n\n", "B\n", "C"].iter().map(|x| x.to_string()).collect();
+        let g = |a: (&str, bool), b: (&str, bool), c: (&str, bool)| [a, b, c].map(|(t, d)| (t.to_string(), d)).to_vec();
+        // 셋째가 먼저 끝나도 둘째가 끝날 때까지 보이지 않는다
+        assert_eq!(joined_so_far(&chunks, &g(("가", true), ("나나", false), ("다", true))), "가\n\n나나");
+        assert_eq!(joined_so_far(&chunks, &g(("", false), ("나", true), ("다", true))), "");
+        assert_eq!(joined_so_far(&chunks, &g(("가", true), ("나", true), ("다", true))), "가\n\n나\n다");
+    }
 
     #[test]
     fn image_answer_and_base64() {

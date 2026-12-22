@@ -21,7 +21,8 @@ CLI 번역기를 개선하거나 문제를 이야기할 때 같은 대상을 같
 | 상태 줄 | 맨 아래 줄. 진행(긴 글이면 끝난 조각 수)·완료·오류와 클립보드 번역 방법 |
 | 설정 창 | ⚙ 설정으로 여는 창 |
 | 설치 안 된 CLI | 실행 명령을 PATH에서 찾지 못한 CLI. CLI 목록에 붉게 보인다 |
-| 띄워 두기 | CLI를 한 번 띄워 두고 번역마다 이어서 보내는 방식 (`session_cmd`, `src/session.rs`). 지금은 Antigravity만 |
+| 띄워 두기 | CLI를 미리 띄워 두고 글을 보내 준비 시간을 없애는 방식 (`session_cmd`, `src/session.rs`). Claude는 한 번 쓰고 새로 띄우고, Antigravity는 여러 번 다시 쓴다 |
+| 나오는 대로 보여 주기 | 번역이 끝나기 전에 나온 글부터 번역 칸에 보이는 것. Claude만 |
 | 기록 패널 | 위쪽 줄의 **기록**이나 트레이 메뉴로 기본 창 오른쪽에 여는 번역 기록 목록 (`history_panel`) |
 | 트레이 아이콘, 트레이 메뉴 | 작업 표시줄 트레이의 아이콘과 그 오른쪽 단추 메뉴(열기·클립보드 번역·번역 기록·끝내기) |
 
@@ -34,9 +35,10 @@ CLI 번역기를 개선하거나 문제를 이야기할 때 같은 대상을 같
 | 주 언어, 보조 언어 | 자동 번역 언어를 정하는 두 언어 (`primary_lang`, `secondary_lang`) |
 | 자동 번역 | 입력이 멈추면 번역을 시작하는 것 (`auto_translate`, `debounce_ms`) |
 | 클립보드 번역 | 클립보드 글을 바로 번역하는 것. `Ctrl+C` 두 번, 트레이 메뉴, **붙여넣고 번역** |
-| 긴 글 나누기 | 원문이 정한 글자 수보다 길면 조각으로 나눠 차례로 번역하는 것 (`chunk_chars`, `split_chunks`, `translate_long`) |
+| 긴 글 나누기 | 원문이 정한 글자 수보다 길면 조각으로 나눠 번역하는 것 (`chunk_chars`, `split_chunks`, `translate_long`) |
+| 긴 글 동시 번역 | 나눈 조각을 여러 개 함께 번역하는 것. 1이면 차례로 (`chunk_parallel`) |
 | 조각 | 긴 글을 나눈 한 부분. 요청문에 "전체 n개 중 i번째"를 적어 보낸다 |
-| 조각 사이 문맥 | 다음 조각에 참고로 함께 보내는 앞 조각의 끝부분(원문 `<prev_src>`, 번역 `<prev_translation>`). 다시 번역하지 않는다 (`chunk_context_chars`, `tail_chars`) |
+| 조각 사이 문맥 | 조각에 참고로 함께 보내는 앞 조각의 끝부분(원문 `<prev_src>`, 차례로 번역할 때는 번역 `<prev_translation>`도). 다시 번역하지 않는다 (`chunk_context_chars`, `tail_chars`) |
 | Ctrl+C 두 번 | 짧은 간격으로 `Ctrl+C`를 두 번 누르면 클립보드 번역 (`double_copy`) |
 | 파일 번역 | Word(.docx)·PowerPoint(.pptx)·PDF를 통째로 번역해 새 파일로 저장하는 것. 위쪽 **파일 번역** 탭 (`doc.rs`) |
 | 동시 실행 | 파일 번역에서 문단 묶음을 CLI 여러 개로 함께 번역하는 것 (`file_parallel`, `translate_segments`) |

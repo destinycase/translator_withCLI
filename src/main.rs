@@ -30,6 +30,10 @@ fn main() -> eframe::Result<()> {
         if let Some(n) = std::env::var("TRANSLATOR_CONTEXT").ok().and_then(|v| v.parse().ok()) {
             cfg.chunk_context_chars = n;
         }
+        if let Some(n) = std::env::var("TRANSLATOR_PARALLEL").ok().and_then(|v| v.parse().ok()) {
+            cfg.chunk_parallel = n;
+        }
+        let debug = std::env::var_os("TRANSLATOR_DEBUG").is_some();
         let det = lang::Detector::new();
         for text in texts {
         let started = std::time::Instant::now();
@@ -48,7 +52,20 @@ fn main() -> eframe::Result<()> {
         };
         let r = cfg.runner().unwrap();
         eprintln!("[{} {} {}] {:?} -> {}", r.name, r.model, r.effort, src, tgt);
-        match runner::translate_long(r, &req, cfg.chunk_chars, cfg.chunk_context_chars, std::time::Duration::from_secs(cfg.timeout_secs), &runner::Cancel::default(), |d, n, _| eprintln!("  조각 {d}/{n} 끝남")) {
+        // (끝난 조각 수, 처음 글이 보였는지)
+        let seen = std::sync::Mutex::new((0, false));
+        let show = |d: usize, n: usize, t: &str| {
+            let mut s = seen.lock().unwrap();
+            if debug && !s.1 && !t.is_empty() {
+                s.1 = true;
+                eprintln!("  첫 글 {:.1}초", started.elapsed().as_secs_f32());
+            }
+            if d > s.0 {
+                s.0 = d;
+                eprintln!("  조각 {d}/{n} 끝남 {:.1}초", started.elapsed().as_secs_f32());
+            }
+        };
+        match runner::translate_long(r, &req, cfg.chunk_chars, cfg.chunk_context_chars, cfg.chunk_parallel, std::time::Duration::from_secs(cfg.timeout_secs), &runner::Cancel::default(), show) {
             Ok(t) => println!("{t}"),
             Err(e) => eprintln!("오류: {e:#}"),
         }
