@@ -1,7 +1,7 @@
 //! 파일 번역: Word(.docx)·PowerPoint(.pptx)·PDF에서 번역할 글을 꺼내고, 번역한 글로 새 파일을 만든다.
 //!
 //! - docx/pptx: 원본을 그대로 복사하고 문단 안의 글만 바꾼다(모양·그림·표는 그대로).
-//!   한 문단 안에서 글자 모양이 여러 번 바뀌면, 번역은 그 문단의 첫 글 조각 모양을 따른다.
+//!   한 문단 안에서 바뀌는 글자 모양·링크·각주 자리는 `rich`가 표시를 붙여 지킨다.
 //! - pdf: 쪽마다 글을 꺼내 문단으로 나누고, 번역한 글을 새 Word 파일(.docx)로 만든다(배치·그림은 없음).
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -40,11 +40,15 @@ impl Kind {
     }
 }
 
-/// 문단 하나에 속한 글 조각(XML 안의 위치)
+/// XML 안의 문단 하나
+#[derive(Default)]
 struct Para {
-    /// (파트 번호, 글 조각들: (태그 시작, 글 시작, 글 끝))
-    part: usize,
+    /// 문단 안쪽의 범위
+    start: usize,
+    end: usize,
+    /// 글 조각들: (태그 시작, 글 시작, 글 끝). `rich`로 다룰 수 없을 때 쓴다
     runs: Vec<(usize, usize, usize)>,
+    rich: Option<crate::rich::Rich>,
 }
 
 pub struct Doc {
@@ -54,7 +58,8 @@ pub struct Doc {
     pub segments: Vec<String>,
     /// docx/pptx: 고칠 XML 파트 (zip 안 이름, 내용)
     parts: Vec<(String, String)>,
-    paras: Vec<Para>,
+    /// 번역할 문단 (파트 번호, 문단). `segments`와 차례가 같다
+    paras: Vec<(usize, Para)>,
     /// pdf: 쪽마다 몇 번째 문단에서 시작하는지
     page_starts: Vec<usize>,
 }
@@ -103,11 +108,18 @@ fn load_office(path: &Path, kind: Kind) -> Result<Doc> {
         let mut xml = String::new();
         zip.by_name(&name)?.read_to_string(&mut xml).with_context(|| format!("{name}을(를) 읽지 못했습니다"))?;
         let part = parts.len();
-        for runs in scan_paragraphs(&xml, p_tag, t_tag) {
-            let text: String = runs.iter().map(|&(_, s, e)| unescape(&xml[s..e])).collect();
-            if needs_translation(&text) {
-                segments.push(text.trim().to_string());
-                paras.push(Para { part, runs });
+        for mut p in scan_paragraphs(&xml, p_tag, t_tag) {
+            p.rich = crate::rich::parse(&xml, p.start, p.end, kind == Kind::Docx);
+            let (text, plain) = match &p.rich {
+                Some(r) => (r.text.clone(), r.plain.clone()),
+                None => {
+                    let t: String = p.runs.iter().map(|&(_, s, e)| unescape(&xml[s..e])).collect();
+                    (t.trim().to_string(), t)
+                }
+            };
+            if needs_translation(&plain) {
+                segments.push(text);
+                paras.push((part, p));
             }
         }
         parts.push((name, xml));
@@ -121,9 +133,9 @@ fn needs_translation(s: &str) -> bool {
 }
 
 /// 문단(`<p_tag>`)마다 그 안의 글 조각(`<t_tag>…</t_tag>`)의 위치를 찾는다.
-/// 문단 안의 문단(글상자)은 따로 센다. 반환: 문단마다 (태그 시작, 글 시작, 글 끝).
-fn scan_paragraphs(xml: &str, p_tag: &str, t_tag: &str) -> Vec<Vec<(usize, usize, usize)>> {
-    let mut out: Vec<Vec<(usize, usize, usize)>> = vec![];
+/// 문단 안의 문단(글상자)은 따로 센다. 문단이 시작하는 차례로 돌려준다.
+fn scan_paragraphs(xml: &str, p_tag: &str, t_tag: &str) -> Vec<Para> {
+    let mut out: Vec<Para> = vec![];
     let mut stack: Vec<usize> = vec![];
     let b = xml.as_bytes();
     let mut i = 0;
@@ -140,14 +152,16 @@ fn scan_paragraphs(xml: &str, p_tag: &str, t_tag: &str) -> Vec<Vec<(usize, usize
             tag.len() > name.len() + 1 && &tag[1..1 + name.len()] == name && matches!(b[at + 1 + name.len()], b'>' | b' ' | b'/' | b'\t' | b'\r' | b'\n')
         };
         if tag == close_p {
-            stack.pop();
+            if let Some(p) = stack.pop() {
+                out[p].end = at;
+            }
         } else if is_name(p_tag) && !tag.ends_with("/>") {
-            out.push(vec![]);
+            out.push(Para { start: end, ..Default::default() });
             stack.push(out.len() - 1);
         } else if is_name(t_tag) && !tag.ends_with("/>") {
             if let Some(close) = xml[end..].find(&close_t) {
                 if let Some(&p) = stack.last() {
-                    out[p].push((at, end, end + close));
+                    out[p].runs.push((at, end, end + close));
                 }
                 i = end + close + close_t.len();
                 continue;
@@ -155,10 +169,11 @@ fn scan_paragraphs(xml: &str, p_tag: &str, t_tag: &str) -> Vec<Vec<(usize, usize
         }
         i = end;
     }
+    out.retain(|p| p.end > 0);
     out
 }
 
-fn unescape(s: &str) -> String {
+pub(crate) fn unescape(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
@@ -198,7 +213,7 @@ fn unescape(s: &str) -> String {
     out
 }
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -302,39 +317,71 @@ pub fn write(doc: &Doc, translated: &[String], out: &Path) -> Result<()> {
     })
 }
 
-fn write_office(doc: &Doc, translated: &[String], out: &Path) -> Result<()> {
-    // 파트마다 바꿀 곳: (시작, 끝, 새 내용)
-    let mut edits: Vec<Vec<(usize, usize, String)>> = vec![vec![]; doc.parts.len()];
-    for (para, text) in doc.paras.iter().zip(translated) {
-        let xml = &doc.parts[para.part].1;
-        for (k, &(tag_start, s, e)) in para.runs.iter().enumerate() {
-            if k == 0 {
-                // 첫 조각에 번역을 넣고, 앞뒤 공백이 지워지지 않게 xml:space를 붙인다
-                let tag = &xml[tag_start..s];
-                if !tag.contains("xml:space") && doc.kind == Kind::Docx {
-                    let new_tag = format!("{} xml:space=\"preserve\">", &tag[..tag.len() - 1]);
-                    edits[para.part].push((tag_start, s, new_tag));
-                }
-                edits[para.part].push((s, e, escape(text)));
-            } else {
-                edits[para.part].push((s, e, String::new()));
+/// 원본 XML을 옮겨 적으면서 문단 안쪽만 번역한 것으로 바꾼다. 문단 안의 문단(글상자)도 바꾼다
+struct Render<'a> {
+    xml: &'a str,
+    /// 번역한 문단들 (시작하는 차례)
+    paras: &'a [(&'a Para, &'a str)],
+    word: bool,
+}
+
+impl Render<'_> {
+    fn range(&self, a: usize, b: usize, out: &mut String) {
+        let mut pos = a;
+        let first = self.paras.partition_point(|p| p.0.start <= a);
+        for (p, text) in &self.paras[first..] {
+            if p.start >= b {
+                break;
             }
+            // 앞 문단 안에 있어서 이미 적은 것
+            if p.start < pos {
+                continue;
+            }
+            out.push_str(&self.xml[pos..p.start]);
+            self.para(p, text, out);
+            pos = p.end;
         }
+        out.push_str(&self.xml[pos..b]);
     }
+
+    fn para(&self, p: &Para, text: &str, out: &mut String) {
+        if let Some(rich) = &p.rich {
+            for c in rich.fill(text) {
+                match c {
+                    crate::rich::Chunk::New(s) => out.push_str(&s),
+                    crate::rich::Chunk::Source(a, b) => self.range(a, b, out),
+                }
+            }
+            return;
+        }
+        // 첫 조각에 번역을 모두 넣고 나머지는 비운다. 앞뒤 공백이 지워지지 않게 xml:space를 붙인다
+        let mut pos = p.start;
+        for (k, &(tag_start, s, e)) in p.runs.iter().enumerate() {
+            self.range(pos, tag_start, out);
+            let tag = &self.xml[tag_start..s];
+            if k == 0 && self.word && !tag.contains("xml:space") {
+                out.push_str(&format!("{} xml:space=\"preserve\">", &tag[..tag.len() - 1]));
+            } else {
+                out.push_str(tag);
+            }
+            if k == 0 {
+                out.push_str(&escape(text));
+            }
+            pos = e;
+        }
+        self.range(pos, p.end, out);
+    }
+}
+
+fn write_office(doc: &Doc, translated: &[String], out: &Path) -> Result<()> {
     let new_parts: Vec<(String, String)> = doc
         .parts
         .iter()
-        .zip(edits)
-        .map(|((name, xml), mut ed)| {
-            ed.sort_by_key(|e| e.0);
+        .enumerate()
+        .map(|(part, (name, xml))| {
+            let paras: Vec<(&Para, &str)> = doc.paras.iter().zip(translated).filter(|(p, _)| p.0 == part).map(|(p, t)| (&p.1, t.as_str())).collect();
             let mut s = String::with_capacity(xml.len());
-            let mut pos = 0;
-            for (a, b, t) in ed {
-                s.push_str(&xml[pos..a]);
-                s.push_str(&t);
-                pos = b;
-            }
-            s.push_str(&xml[pos..]);
+            Render { xml, paras: &paras, word: doc.kind == Kind::Docx }.range(0, xml.len(), &mut s);
             (name.clone(), s)
         })
         .collect();
@@ -440,7 +487,7 @@ pub fn sample(doc: &Doc) -> String {
         if s.chars().count() > 3000 {
             break;
         }
-        s.push_str(seg);
+        s.push_str(&crate::rich::strip(seg));
         s.push('\n');
     }
     s
@@ -514,17 +561,32 @@ mod tests {
 </w:body></w:document>";
         make_zip(&src, &[("[Content_Types].xml", "<Types/>"), ("word/document.xml", body), ("word/media/x.bin", "IMG")]);
         let doc = load(&src).unwrap();
-        assert_eq!(doc.segments, vec!["Hello big & small", "Second"]);
+        assert_eq!(doc.segments, vec!["<g1>Hello </g1>big & small", "Second"]);
         let out = dir.join("b.docx");
-        write(&doc, &["안녕 <크고> 작게".into(), "둘째".into()], &out).unwrap();
+        write(&doc, &["<크고> 작게 <g1>안녕</g1>".into(), "둘째".into()], &out).unwrap();
         let x = read_part(&out, "word/document.xml");
         assert!(x.contains("<w:pStyle w:val=\"Title\"/>"));
-        assert!(x.contains("<w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">안녕 &lt;크고&gt; 작게</w:t>"));
-        assert!(x.contains("<w:t xml:space=\"preserve\"></w:t>"));
+        assert!(x.contains("<w:t xml:space=\"preserve\">&lt;크고&gt; 작게 </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">안녕</w:t>"));
         assert!(x.contains("<w:t>2024</w:t>"));
         assert!(x.contains("둘째"));
         assert_eq!(read_part(&out, "word/media/x.bin"), "IMG");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn text_box_inside_a_paragraph_is_translated_once_each() {
+        // 글상자를 품은 문단: 하나는 서식 지키기로, 하나는 예전 방식(sdt)으로
+        let inner = "<w:drawing><w:p><w:r><w:t>Box</w:t></w:r></w:p></w:drawing>";
+        let xml = format!("<w:p><w:r><w:t>One</w:t></w:r><w:r>{inner}</w:r><w:r><w:t> two</w:t></w:r></w:p><w:p><w:sdt><w:r><w:t>Old</w:t>{inner}</w:r></w:sdt></w:p>");
+        let mut ps = scan_paragraphs(&xml, "w:p", "w:t");
+        for p in ps.iter_mut() {
+            p.rich = crate::rich::parse(&xml, p.start, p.end, true);
+        }
+        assert_eq!(ps.iter().map(|p| p.rich.is_some()).collect::<Vec<_>>(), [true, true, false, true]);
+        let list: Vec<(&Para, &str)> = ps.iter().zip(["하나<x1/> 둘", "상자", "옛것", "상자2"]).collect();
+        let mut out = String::new();
+        Render { xml: &xml, paras: &list, word: true }.range(0, xml.len(), &mut out);
+        assert_eq!(out, xml.replacen("One", "하나", 1).replacen("Box", "상자", 1).replacen(" two", " 둘", 1).replacen("Old", "옛것", 1).replacen("Box", "상자2", 1).replace("<w:t>", "<w:t xml:space=\"preserve\">"));
     }
 
     #[test]

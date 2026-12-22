@@ -10,6 +10,7 @@ mod history;
 mod hotkey;
 mod lang;
 mod picture;
+mod rich;
 mod runner;
 mod session;
 mod single;
