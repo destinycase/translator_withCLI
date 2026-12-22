@@ -18,6 +18,28 @@ pub fn parse(text: &str) -> (Terms, usize) {
     (terms, bad)
 }
 
+/// 패널에서 한 줄씩 고칠 목록. `parse`와 달리 아직 한쪽이 빈 줄도 남긴다
+pub fn rows(text: &str) -> Terms {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let (a, b) = l.split_once('=').unwrap_or((l, ""));
+            (a.trim().to_string(), b.trim().to_string())
+        })
+        .collect()
+}
+
+/// 목록을 설정에 저장할 글로. 양쪽이 모두 빈 줄은 뺀다. `=`는 짝을 나누는 글자라 왼쪽 낱말에는 쓸 수 없다
+pub fn to_text(rows: &[(String, String)]) -> String {
+    rows.iter()
+        .map(|(a, b)| (a.replace('=', " "), b.trim()))
+        .filter(|(a, b)| !a.trim().is_empty() || !b.is_empty())
+        .map(|(a, b)| format!("{} = {}", a.trim(), b))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// 요청문에 넣을 용어집 부분. 보낼 용어가 없으면 빈 글.
 /// `text`가 비어 있으면(이미지처럼 글을 미리 알 수 없을 때) 앞에서부터 들어가는 만큼 보낸다
 pub fn section(terms: &[(String, String)], text: &str, target: &str) -> String {
@@ -61,6 +83,17 @@ mod tests {
         let (t, bad) = parse("harbor = 나루\n\n  Lumen=루멘 \n짝 없음\n= 빈\n");
         assert_eq!(t, vec![("harbor".into(), "나루".into()), ("Lumen".into(), "루멘".into())]);
         assert_eq!(bad, 2);
+    }
+
+    #[test]
+    fn rows_round_trip_and_keep_half_filled() {
+        let r = rows("harbor = 나루\n\n짝 없음\nLumen=루멘");
+        assert_eq!(r, vec![("harbor".into(), "나루".into()), ("짝 없음".into(), "".into()), ("Lumen".into(), "루멘".into())]);
+        let t = to_text(&r);
+        assert_eq!(rows(&t), r);
+        // 한쪽이 빈 줄은 목록에는 남지만 번역에는 쓰지 않는다
+        assert_eq!(parse(&t).0.len(), 2);
+        assert_eq!(to_text(&[("a=b".into(), " c ".into()), (" ".into(), "".into())]), "a b = c");
     }
 
     #[test]

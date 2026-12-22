@@ -106,6 +106,13 @@ pub struct App {
     double_copy: DoubleCopy,
     settings_open: bool,
     glossary_open: bool,
+    /// 용어집 패널에서 고치는 줄들. 바뀌면 바로 설정의 글로 옮긴다
+    glossary_rows: crate::glossary::Terms,
+    /// 새로 더할 줄
+    glossary_new: (String, String),
+    glossary_query: String,
+    /// 한 줄씩이 아니라 글로 한꺼번에 고치는 중인지
+    glossary_as_text: bool,
     /// 용어집을 고쳤고 아직 저장하지 않았는지
     glossary_dirty: bool,
     models_tx: Sender<ModelsResult>,
@@ -192,6 +199,7 @@ impl App {
         }
         history.prune_older_than(cfg.history_days, chrono::Local::now().naive_local());
 
+        let glossary_rows = crate::glossary::rows(&cfg.glossary);
         let mut app = Self {
             cfg,
             detector: Arc::new(Detector::new()),
@@ -217,7 +225,11 @@ impl App {
             trig_rx,
             double_copy,
             settings_open: false,
-            glossary_open: false,
+            glossary_open: cc.storage.and_then(|s| eframe::get_value(s, "glossary_open")).unwrap_or(false),
+            glossary_rows,
+            glossary_new: Default::default(),
+            glossary_query: String::new(),
+            glossary_as_text: false,
             glossary_dirty: false,
             models_tx,
             models_rx,
@@ -389,7 +401,10 @@ impl App {
             match t {
                 Trigger::Clipboard => self.from_clipboard(ctx),
                 Trigger::Show => {}
-                Trigger::History => self.history_open = true,
+                Trigger::History => {
+                    self.history_open = true;
+                    self.glossary_open = false;
+                }
                 Trigger::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -582,14 +597,6 @@ impl App {
                 self.cfg.save();
                 changed = true;
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("⚙ 설정").clicked() {
-                    self.settings_open = !self.settings_open;
-                }
-                if ui.button("기록").on_hover_text("번역 기록").clicked() {
-                    self.history_open = !self.history_open;
-                }
-            });
         });
         if changed && !self.input.trim().is_empty() {
             self.start_translate(ctx, false);
@@ -738,14 +745,6 @@ impl App {
                     .on_hover_text("다음 조각을 보낼 때 앞 조각의 끝부분을 이만큼 함께 보내 문맥을 잇습니다(동시에 번역할 때는 원문만). 0이면 보내지 않습니다")
                     .changed();
                 ui.end_row();
-                ui.label("용어집");
-                ui.horizontal(|ui| {
-                    ui.label(format!("{}개", crate::glossary::parse(&self.cfg.glossary).0.len()));
-                    if ui.small_button("고치기…").on_hover_text("이름이나 업무 용어를 어떻게 번역할지 정해 둡니다").clicked() {
-                        self.glossary_open = true;
-                    }
-                });
-                ui.end_row();
                 ui.label("시간 제한(초, 조각마다)");
                 save |= ui.add(egui::DragValue::new(&mut self.cfg.timeout_secs).range(10..=600)).changed();
                 ui.end_row();
@@ -830,26 +829,107 @@ impl App {
 }
 
 impl App {
-    fn glossary_window(&mut self, ctx: &egui::Context) {
+    /// 기본 창 오른쪽의 용어집 패널. 기록 패널과 같은 자리에 하나씩 열린다
+    fn glossary_panel(&mut self, ctx: &egui::Context) {
         let mut open = self.glossary_open;
         let mut save = false;
-        egui::Window::new("용어집").open(&mut open).default_width(380.0).show(ctx, |ui| {
-            ui.label("한 줄에 하나씩 \"원문 = 번역\"으로 적습니다.");
-            ui.weak("글·파일·이미지 번역에 모두 쓰고, 반대 방향으로 번역할 때도 씁니다. 번역하지 않을 이름은 양쪽을 같게 적습니다.");
-            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                let r = ui.add(egui::TextEdit::multiline(&mut self.cfg.glossary).desired_rows(12).desired_width(f32::INFINITY).hint_text("library = 도서관\nLumen = Lumen"));
-                self.glossary_dirty |= r.changed();
-                save |= r.lost_focus();
-            });
-            let (terms, bad) = crate::glossary::parse(&self.cfg.glossary);
+        let mut rows_changed = false;
+        egui::SidePanel::right("glossary_panel").resizable(true).default_width(320.0).width_range(240.0..=900.0).show(ctx, |ui| {
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.weak(format!("{}개", terms.len()));
+                ui.strong("용어집");
+                ui.weak(format!("{}개", crate::glossary::parse(&self.cfg.glossary).0.len()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("닫기").clicked() {
+                        open = false;
+                    }
+                    let label = if self.glossary_as_text { "목록으로" } else { "글로 고치기" };
+                    if ui.small_button(label).on_hover_text("한 줄에 하나씩 \"원문 = 번역\"으로 적은 글을 한꺼번에 붙여 넣거나 고칩니다").clicked() {
+                        self.glossary_as_text = !self.glossary_as_text;
+                        self.glossary_rows = crate::glossary::rows(&self.cfg.glossary);
+                    }
+                });
+            });
+            ui.add(egui::Label::new(egui::RichText::new("다음 번역부터 쓰입니다. 그대로 둘 이름은 양쪽을 같게 적습니다.").weak().small()).wrap());
+            if self.glossary_as_text {
+                let bad = crate::glossary::parse(&self.cfg.glossary).1;
                 if bad > 0 {
                     ui.colored_label(ui.visuals().error_fg_color, format!("읽지 못한 줄 {bad}개 (= 양쪽에 낱말이 있어야 합니다)"));
                 }
+                ui.separator();
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    let r = ui.add(egui::TextEdit::multiline(&mut self.cfg.glossary).desired_rows(16).desired_width(f32::INFINITY).hint_text("library = 도서관\nLumen = Lumen"));
+                    self.glossary_dirty |= r.changed();
+                    save |= r.lost_focus();
+                });
+                return;
+            }
+            // 새 용어 더하기
+            // 칸 하나의 크기: 단추(48)와 "=", 사이 간격을 뺀 나머지를 둘로 나눈다
+            let field = |ui: &egui::Ui| egui::vec2(((ui.available_width() - 48.0 - 10.0 - 3.0 * ui.spacing().item_spacing.x) / 2.0).max(50.0), 20.0);
+            ui.horizontal(|ui| {
+                let size = field(ui);
+                let a = ui.add_sized(size, egui::TextEdit::singleline(&mut self.glossary_new.0).hint_text("원문"));
+                ui.label("=");
+                let b = ui.add_sized(size, egui::TextEdit::singleline(&mut self.glossary_new.1).hint_text("번역"));
+                let ready = !self.glossary_new.0.trim().is_empty() && !self.glossary_new.1.trim().is_empty();
+                let enter = (a.lost_focus() || b.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let add = ui.add_enabled(ready, egui::Button::new("추가"));
+                if ready && (add.clicked() || enter) {
+                    self.glossary_rows.push(std::mem::take(&mut self.glossary_new));
+                    rows_changed = true;
+                    save = true;
+                    a.request_focus();
+                }
             });
-            ui.weak("바꾼 용어집은 다음 번역부터 쓰입니다.");
+            ui.horizontal(|ui| {
+                ui.label("찾기");
+                ui.add(egui::TextEdit::singleline(&mut self.glossary_query).hint_text("원문이나 번역의 글").desired_width(f32::INFINITY));
+            });
+            ui.separator();
+            let q = self.glossary_query.trim().to_lowercase();
+            let mut remove = None;
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                if self.glossary_rows.is_empty() {
+                    ui.weak("아직 없습니다. 위 칸에 적고 추가를 누르세요.");
+                }
+                // 기록처럼 최근에 더한 것이 위에 온다
+                for (i, row) in self.glossary_rows.iter_mut().enumerate().rev() {
+                    let editing = [0, 1].iter().any(|k| ui.memory(|m| m.has_focus(egui::Id::new(("glossary", i, *k)))));
+                    // 고치는 중인 줄은 찾는 글과 달라져도 사라지지 않게 한다
+                    if !q.is_empty() && !editing && !row.0.to_lowercase().contains(&q) && !row.1.to_lowercase().contains(&q) {
+                        continue;
+                    }
+                    ui.horizontal(|ui| {
+                        let size = field(ui);
+                        for k in [0, 1] {
+                            if k == 1 {
+                                ui.label("=");
+                            }
+                            let text = if k == 0 { &mut row.0 } else { &mut row.1 };
+                            let mut edit = egui::TextEdit::singleline(text).id(egui::Id::new(("glossary", i, k)));
+                            // 한쪽이 빈 줄은 번역에 쓰이지 않는다
+                            edit = edit.hint_text(egui::RichText::new("비어 있음").color(ui.visuals().error_fg_color));
+                            let r = ui.add_sized(size, edit);
+                            rows_changed |= r.changed();
+                            save |= r.lost_focus();
+                        }
+                        if ui.small_button("지우기").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+            });
+            if let Some(i) = remove {
+                self.glossary_rows.remove(i);
+                rows_changed = true;
+                save = true;
+            }
         });
+        if rows_changed {
+            self.cfg.glossary = crate::glossary::to_text(&self.glossary_rows);
+            self.glossary_dirty = true;
+        }
         self.glossary_open = open;
         if self.glossary_dirty && (save || !open) {
             self.glossary_dirty = false;
@@ -1205,6 +1285,20 @@ impl eframe::App for App {
                         self.tab = t;
                     }
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("⚙ 설정").clicked() {
+                        self.settings_open = !self.settings_open;
+                    }
+                    // 두 패널은 같은 자리를 쓰므로 하나를 열면 다른 하나는 닫는다
+                    if ui.button("기록").on_hover_text("번역 기록").clicked() {
+                        self.history_open = !self.history_open;
+                        self.glossary_open = false;
+                    }
+                    if ui.button("용어집").on_hover_text("이름이나 업무 용어를 어떻게 번역할지 정해 둡니다").clicked() {
+                        self.glossary_open = !self.glossary_open;
+                        self.history_open = false;
+                    }
+                });
             });
             ui.add_space(2.0);
             self.top_bar(ui, ctx);
@@ -1240,6 +1334,13 @@ impl eframe::App for App {
         if self.history_open {
             self.history_panel(ctx);
         }
+        if self.glossary_open {
+            self.glossary_panel(ctx);
+        } else if self.glossary_dirty {
+            // 적던 중에 위쪽 줄의 단추로 닫은 경우
+            self.glossary_dirty = false;
+            self.cfg.save();
+        }
 
         match self.tab {
             Tab::File => {
@@ -1254,9 +1355,6 @@ impl eframe::App for App {
         if self.settings_open {
             self.settings_window(ctx);
         }
-        if self.glossary_open {
-            self.glossary_window(ctx);
-        }
     }
 
     /// 트레이에서 끝낼 때는 창이 숨어 있어 끝날 때 저장이 안 될 수 있으므로 자주 저장한다(작은 파일)
@@ -1266,6 +1364,7 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "history_open", &self.history_open);
+        eframe::set_value(storage, "glossary_open", &self.glossary_open);
         eframe::set_value(storage, "tab", &self.tab);
     }
 

@@ -33,7 +33,7 @@
 | 언어 인식 (`src/lang.rs`) | 지원 언어 목록, 자동 감지, 대상 언어 결정 | 언어를 더하면 `Cargo.toml`의 `lingua` 기능 목록도 더한다 |
 | 실행기 (`src/runner.rs`) | 요청문, 자리 채우기, 프로세스 실행·취소·시간 제한, 결과 정리, 모델 목록 받기 | `cargo test`와 CLI 셋 모두 `--once`로 실제 번역 |
 | 단축키 (`src/hotkey.rs`) | `Ctrl+C` 두 번 감지(키 상태를 15ms마다 살핀다. 훅을 걸지 않아 다른 프로그램의 `Ctrl+C`를 막지 않는다) | 다른 프로그램에서 두 번 눌러 번역되는지 |
-| 용어집 (`src/glossary.rs`) | `원문 = 번역` 줄 읽기, 요청문에 넣을 부분 만들기(합쳐 2,000자까지는 모두, 넘으면 글에 나오는 것만) | `cargo test`, 용어집을 넣은 `--once` |
+| 용어집 (`src/glossary.rs`) | `원문 = 번역` 줄 읽기, 패널에서 고칠 목록과 저장할 글 사이 바꾸기, 요청문에 넣을 부분 만들기(합쳐 2,000자까지는 모두, 넘으면 글에 나오는 것만) | `cargo test`, 용어집을 넣은 `--once` |
 | 띄워 두기 (`src/session.rs`) | 미리 띄워 둔 CLI 하나(Claude, Codex, Antigravity), 나오는 대로 받기, 미리 띄우기·새로 띄우기·끝내기 | `TRANSLATOR_DEBUG=1`로 `--once` |
 | 하나만 실행 (`src/single.rs`) | 이름 붙은 뮤텍스·이벤트로 둘째 실행을 막고 첫 창을 부름 | 두 번 실행 |
 | 파일 번역 (`src/doc.rs`) | docx·pptx·pdf에서 번역할 문단 꺼내기, 번역한 글로 새 파일 쓰기, 기본 저장 경로. 병렬 번역은 `runner::translate_segments` | `cargo test`(docx·pptx 왕복, PDF 문단 잇기), `--file` |
@@ -115,7 +115,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 
 ### 창 상태 저장
 
-eframe의 저장 기능(`persistence`)으로 창 위치·크기, egui 메모리(기록 패널 너비), `history_open`을 `window.ron`에 남깁니다. eframe은 **화면을 그릴 때만** 자동 저장(5초마다, `auto_save_interval`)을 하므로, 창을 옮기거나 크기를 바꾼 뒤, 또는 마우스를 놓은 뒤에는 5.5초 뒤에 한 번 더 그리게 해서 저장을 놓치지 않게 합니다. 정상으로 끝날 때도 저장합니다. `persistence_path`는 폴더가 아닌 **파일** 경로여야 합니다.
+eframe의 저장 기능(`persistence`)으로 창 위치·크기, egui 메모리(기록·용어집 패널 너비), `history_open`, `glossary_open`을 `window.ron`에 남깁니다. eframe은 **화면을 그릴 때만** 자동 저장(5초마다, `auto_save_interval`)을 하므로, 창을 옮기거나 크기를 바꾼 뒤, 또는 마우스를 놓은 뒤에는 5.5초 뒤에 한 번 더 그리게 해서 저장을 놓치지 않게 합니다. 정상으로 끝날 때도 저장합니다. `persistence_path`는 폴더가 아닌 **파일** 경로여야 합니다.
 
 ### 설치된 CLI 찾기
 

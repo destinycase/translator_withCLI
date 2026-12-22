@@ -24,6 +24,7 @@ CLI 번역기를 개선하거나 문제를 이야기할 때 같은 대상을 같
 | 띄워 두기 | CLI를 미리 띄워 두고 글을 보내 준비 시간을 없애는 방식 (`session_cmd`, `src/session.rs`). Claude와 Codex는 한 번 쓰고 새로 띄우고, Antigravity는 여러 번 다시 쓴다 |
 | 나오는 대로 보여 주기 | 번역이 끝나기 전에 나온 글부터 번역 칸에 보이는 것. 세 CLI 모두 |
 | 기록 패널 | 위쪽 줄의 **기록**이나 트레이 메뉴로 기본 창 오른쪽에 여는 번역 기록 목록 (`history_panel`) |
+| 용어집 패널 | 위쪽의 **용어집**으로 기본 창 오른쪽에 여는 용어 목록. 기록 패널과 한 번에 하나만 열린다 (`glossary_panel`) |
 | 트레이 아이콘, 트레이 메뉴 | 작업 표시줄 트레이의 아이콘과 그 오른쪽 단추 메뉴(열기·클립보드 번역·번역 기록·끝내기) |
 
 ## 2. 기능과 개념
@@ -64,7 +65,7 @@ CLI 번역기를 개선하거나 문제를 이야기할 때 같은 대상을 같
 | 창 다루기 (`window.rs`) | 창 보이기·숨기기(Win32) |
 | 아이콘 (`assets/icon/`) | S2 시안: 짙은 남색 바탕, 초록 테두리, 초록 `>`, 흰 "가". `make_icon.py`로 크기별 파일을 만든다 |
 | 기록 (`history.rs`) | 번역 기록 읽기·쓰기 |
-| 창 상태 파일 | `%APPDATA%\translator_withCLI\config\window.ron`. 창 위치·크기, 기록 패널을 열었는지와 너비 (eframe 저장 기능) |
+| 창 상태 파일 | `%APPDATA%\translator_withCLI\config\window.ron`. 창 위치·크기, 기록·용어집 패널을 열었는지와 너비 (eframe 저장 기능) |
 | 기록 파일 | `%APPDATA%\translator_withCLI\config\history.jsonl` |
 | 설정 파일 | `%APPDATA%\translator_withCLI\config\config.json` |
 | CLI 묶음 (`runners`) | CLI 하나의 실행 방법. TL_UI의 `tlui.config.json`과 같은 구조 |
