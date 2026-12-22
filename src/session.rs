@@ -21,7 +21,16 @@ pub const MAX_TURNS: usize = 10;
 /// 마지막 답의 입력 토큰이 이보다 많으면 새로 띄운다
 pub const MAX_INPUT_TOKENS: u64 = 40_000;
 /// 이만큼 쉬었으면 쓰지 않고 새로 띄운다 (로그인 만료 등을 피하려고)
-pub const MAX_IDLE: Duration = Duration::from_secs(20 * 60);
+const MAX_IDLE: Duration = Duration::from_secs(20 * 60);
+/// Codex는 19분 쉰 뒤 답이 오지 않은 적이 있어 짧게 둔다 (15분 반까지는 바로 답했다)
+const MAX_IDLE_CODEX: Duration = Duration::from_secs(10 * 60);
+
+/// 쉬게 둘 시간. 시험할 때는 `TRANSLATOR_IDLE_SECS`로 줄인다
+fn max_idle(f: Format) -> Duration {
+    static V: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+    V.get_or_init(|| std::env::var("TRANSLATOR_IDLE_SECS").ok().and_then(|v| v.parse().ok()).map(Duration::from_secs))
+        .unwrap_or(if f == Format::Codex { MAX_IDLE_CODEX } else { MAX_IDLE })
+}
 
 struct Session {
     key: Vec<String>,
@@ -89,7 +98,11 @@ static FAILED: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
 /// 띄운 지 이 안에 끝나면 실패로 본다
 const EARLY_EXIT: Duration = Duration::from_secs(30);
 /// 실패한 명령을 다시 띄우기까지 기다리는 시간
-pub const RETRY_AFTER: Duration = Duration::from_secs(60);
+const RETRY_AFTER: Duration = Duration::from_secs(60);
+/// 화면이 멈춰 있을 때(숨은 창) 실패한 명령을 다시 띄우기까지 기다리는 시간. 로그인이 풀린 채 쉬지 않고 띄우지 않게 길게 둔다
+const RETRY_AFTER_HIDDEN: Duration = Duration::from_secs(10 * 60);
+/// 숨은 창에서도 띄워 둘 CLI
+static WANT: Mutex<Option<Runner>> = Mutex::new(None);
 
 /// 띄워 둔 것이 지금 설정과 맞는지 가리는 값. Codex는 모델·추론 수준을 명령이 아니라 메시지로 주므로 함께 넣는다
 fn key_of(r: &Runner) -> Vec<String> {
@@ -139,8 +152,8 @@ fn codex_turn(r: &Runner, thread: &str, prompt: &str) -> serde_json::Value {
 /// Codex가 이 안에 대화를 열지 못하면 보통 방식으로 넘어간다
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 
-fn failed_recently(key: &[String]) -> bool {
-    matches!(&*FAILED.lock().unwrap(), Some((k, t)) if k == key && t.elapsed() < RETRY_AFTER)
+fn failed_recently(key: &[String], wait: Duration) -> bool {
+    matches!(&*FAILED.lock().unwrap(), Some((k, t)) if k == key && t.elapsed() < wait)
 }
 
 fn mark_failed(key: Vec<String>) {
@@ -160,7 +173,7 @@ impl Drop for BusyGuard {
 fn take_ready(r: &Runner) -> Option<Session> {
     let key = key_of(r);
     let mut s = POOL.lock().unwrap().take()?;
-    if s.key == key && s.alive() && s.last_used.elapsed() < MAX_IDLE {
+    if s.key == key && s.alive() && s.last_used.elapsed() < max_idle(format_of(r)) {
         Some(s)
     } else {
         s.kill();
@@ -170,6 +183,33 @@ fn take_ready(r: &Runner) -> Option<Session> {
 
 /// 고른 CLI가 띄워 두기를 쓰면 미리 띄운다. 이미 맞는 것이 있거나 번역 중이면 아무것도 하지 않는다.
 pub fn prewarm(r: &Runner) {
+    prewarm_with(r, RETRY_AFTER);
+}
+
+/// 화면이 그려질 때마다 지금 고른 CLI를 알린다. 창이 숨어 화면을 그리지 않는 동안에도 `keep_warm`이 이것을 띄워 둔다
+pub fn want(r: Option<&Runner>) {
+    let mut w = WANT.lock().unwrap();
+    if w.as_ref().map(key_of) != r.map(key_of) {
+        *w = r.cloned();
+    }
+    drop(w);
+    if let Some(r) = r {
+        prewarm(r);
+    }
+}
+
+/// 오래 쉰 것을 새로 띄워 두는 스레드를 시작한다 (프로그램이 뜰 때 한 번)
+pub fn keep_warm() {
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(10).min(max_idle(Format::Agy) / 2));
+        let r = WANT.lock().unwrap().clone();
+        if let Some(r) = r {
+            prewarm_with(&r, RETRY_AFTER_HIDDEN);
+        }
+    });
+}
+
+fn prewarm_with(r: &Runner, retry_after: Duration) {
     if r.session_cmd.is_empty() || BUSY.load(std::sync::atomic::Ordering::SeqCst) > 0 {
         return;
     }
@@ -177,7 +217,7 @@ pub fn prewarm(r: &Runner) {
     let Ok(mut pool) = POOL.try_lock() else { return };
     if let Some(s) = pool.as_mut() {
         let alive = s.alive();
-        if s.key == key && alive && s.last_used.elapsed() < MAX_IDLE {
+        if s.key == key && alive && s.last_used.elapsed() < max_idle(format_of(r)) {
             return;
         }
         if !alive && s.turns == 0 && s.started.elapsed() < EARLY_EXIT {
@@ -185,7 +225,7 @@ pub fn prewarm(r: &Runner) {
         }
         pool.take().unwrap().kill();
     }
-    if failed_recently(&key) {
+    if failed_recently(&key, retry_after) {
         return;
     }
     match Session::spawn(r) {
@@ -196,6 +236,7 @@ pub fn prewarm(r: &Runner) {
 
 /// 띄워 둔 것을 모두 끝낸다 (프로그램을 끝낼 때)
 pub fn shutdown() {
+    *WANT.lock().unwrap() = None;
     if let Ok(mut p) = POOL.lock() {
         if let Some(s) = p.take() {
             s.kill();
@@ -376,7 +417,9 @@ fn translate_inner(r: &Runner, prompt: &str, timeout: Duration, cancel: &Cancel,
         Ok(t) => t,
         Err(e) => {
             s.kill();
-            return Err(retry(anyhow::anyhow!("{} 실패: {}", r.name, e)));
+            let e = runner::failure(r, "실패", &e);
+            // 사용 한도에 걸렸으면 보통 방식으로 다시 해도 같다
+            return Err(if runner::is_limit(&e) { no_retry(e) } else { retry(e) });
         }
     };
     if std::env::var_os("TRANSLATOR_DEBUG").is_some() {

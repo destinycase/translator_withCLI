@@ -254,6 +254,7 @@ impl App {
             app.set_error(&warns.join("  /  "));
         }
         crate::autostart::refresh_path();
+        crate::session::keep_warm();
         app.installed = app.cfg.runners.iter().map(|r| (r.id.clone(), r.installed())).collect();
         app
     }
@@ -686,7 +687,9 @@ impl App {
     fn settings_window(&mut self, ctx: &egui::Context) {
         let mut open = self.settings_open;
         let mut save = false;
-        egui::Window::new("설정").open(&mut open).resizable(false).show(ctx, |ui| {
+        // 제목 줄과 여백을 뺀 높이. 창이 작아도 맨 아래까지 스크롤되게 한다
+        let max_h = (ctx.content_rect().height() - 90.0).max(120.0);
+        egui::Window::new("설정").open(&mut open).resizable(false).vscroll(true).max_height(max_h).show(ctx, |ui| {
             egui::Grid::new("settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("주 언어");
                 save |= pick_lang(ui, "pl", &mut self.cfg.primary_lang);
@@ -1144,9 +1147,7 @@ impl eframe::App for App {
         // 고른 CLI가 띄워 두기를 쓰면 미리 띄운다(1초에 한 번만 확인)
         if self.last_prewarm.elapsed() > Duration::from_secs(1) {
             self.last_prewarm = Instant::now();
-            if let Some(r) = self.cfg.runner().filter(|r| self.installed.get(&r.id).copied().unwrap_or(true)) {
-                crate::session::prewarm(r);
-            }
+            crate::session::want(self.cfg.runner().filter(|r| self.installed.get(&r.id).copied().unwrap_or(true)));
         }
         // 창을 옮기거나 크기를 바꾸면, 자동 저장(5초마다, 그릴 때만 돈다)이 놓치지 않게 저장 시점 뒤에 한 번 더 그린다
         let rect = ctx.input(|i| i.viewport().outer_rect);

@@ -182,6 +182,36 @@ fn wait_with_timeout(child: &mut Child, timeout: Duration) -> Result<std::proces
     }
 }
 
+/// 사용 한도에 걸린 오류. 다시 해도 소용없으므로 바로 알린다
+#[derive(Debug)]
+struct LimitError(String);
+impl std::fmt::Display for LimitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for LimitError {}
+
+pub fn is_limit(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<LimitError>().is_some()
+}
+
+/// CLI가 낸 오류 글이 사용 한도 이야기인지. 잠깐 뒤 풀리는 거절("exceeded retry limit … 429 Too Many Requests")은 아니다
+fn says_limit(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    ["hit your", "usage limit", "spend limit reached", "spend limit exceeded", "usage is exhausted", "quota reached", "quota exceeded", "exceeded your current quota", "out of credits", "credit balance is too low"]
+        .iter()
+        .any(|p| m.contains(p))
+}
+
+/// CLI가 준 오류 글로 오류를 만든다
+pub(crate) fn failure(r: &Runner, head: &str, msg: &str) -> anyhow::Error {
+    if says_limit(msg) {
+        return anyhow::Error::new(LimitError(format!("{} 사용 한도에 걸렸습니다. 한도가 풀린 뒤 다시 하거나 다른 CLI를 고르세요\n{}", r.name, msg.trim())));
+    }
+    anyhow!("{} {head}\n{}", r.name, msg.trim())
+}
+
 /// 띄워 둔 CLI에서는 한 대화에 번역이 쌓이므로 앞 메시지를 따르지 않게 한다
 const SESSION_NOTE: &str = "Earlier messages in this conversation are unrelated requests. Do not use their content or style; follow only the instructions below.";
 
@@ -266,7 +296,7 @@ fn translate_partial(r: &Runner, req: &Request, timeout: Duration, cancel: &Canc
     };
     if !status.success() || text.trim().is_empty() {
         let msg = tail(if err.trim().is_empty() { &text } else { &err }, 600);
-        bail!("{} 실패 (종료 코드 {:?})\n{}", r.name, status.code(), msg);
+        return Err(failure(r, &format!("실패 (종료 코드 {:?})", status.code()), &msg));
     }
     Ok(clean(&text))
 }
@@ -475,7 +505,7 @@ fn translate_long_with(
     let cancels: Vec<Cancel> = (0..workers).map(|_| Cancel::default()).collect();
     std::thread::scope(|scope| {
         for my in &cancels {
-            let (work, todo, chunks, got, update, next, running, first_err, plain, key, run) = (&work, &todo, &chunks, &got, &update, &next, &running, &first_err, &plain, &key, &run);
+            let (work, todo, chunks, got, update, next, running, first_err, plain, key, run, cancels) = (&work, &todo, &chunks, &got, &update, &next, &running, &first_err, &plain, &key, &run, &cancels);
             scope.spawn(move || {
                 struct Finish<'a>(&'a AtomicUsize);
                 impl Drop for Finish<'_> {
@@ -502,7 +532,7 @@ fn translate_long_with(
                     let r = plain.as_ref().filter(|_| j > 0).unwrap_or(r);
                     let once = || run(r, &part, my, &mut |t| update(i, clean(t), false));
                     let mut res = once();
-                    if res.is_err() && !my.is_cancelled() {
+                    if res.as_ref().is_err_and(|e| !is_limit(e)) && !my.is_cancelled() {
                         // 서버가 잠깐 거절하는 일이 있어 한 번만 다시 해 본다
                         if std::env::var_os("TRANSLATOR_DEBUG").is_some() {
                             eprintln!("  [조각 {}/{} 실패, 한 번 더] {:#}", k + 1, total, res.as_ref().unwrap_err());
@@ -515,6 +545,10 @@ fn translate_long_with(
                             update(i, t, true);
                         }
                         Err(e) => {
+                            if is_limit(&e) && !my.is_cancelled() {
+                                // 다른 조각도 실패할 것이므로 기다리지 않는다
+                                cancels.iter().filter(|c| !std::ptr::eq(*c, my)).for_each(|c| c.kill());
+                            }
                             let mut fe = first_err.lock().unwrap();
                             if fe.is_none() && !my.is_cancelled() {
                                 *fe = Some(e.context(format!("{}/{}번째 조각", k + 1, total)));
@@ -812,7 +846,7 @@ pub fn translate_image(r: &Runner, req: &Request, png: &[u8], timeout: Duration,
             .find(|v| v["type"] == "result")
             .map(|v| {
                 if v["is_error"].as_bool() == Some(true) {
-                    Err(anyhow!("{} 실패: {}", r.name, v["result"].as_str().unwrap_or("")))
+                    Err(failure(r, "실패", v["result"].as_str().unwrap_or("")))
                 } else {
                     Ok(v["result"].as_str().unwrap_or("").to_string())
                 }
@@ -826,7 +860,7 @@ pub fn translate_image(r: &Runner, req: &Request, png: &[u8], timeout: Duration,
     };
     if !status.success() || text.trim().is_empty() {
         let msg = tail(if err.trim().is_empty() { &out } else { &err }, 600);
-        bail!("{} 실패 (종료 코드 {:?})\n{}", r.name, status.code(), msg);
+        return Err(failure(r, &format!("실패 (종료 코드 {:?})", status.code()), &msg));
     }
     let (o, t) = split_image_answer(&clean(&text));
     if o.is_empty() && t.is_empty() {
@@ -985,6 +1019,21 @@ mod tests {
         let (res, calls) = run_long(text, 1, &cache, |t, _| Ok(t.to_lowercase()));
         assert!(res.is_ok());
         assert_eq!(calls, ["BBBBBBB", "CCCCCCC"]);
+    }
+
+    #[test]
+    fn limit_errors_are_not_retried() {
+        let r = Config::default().runners[0].clone();
+        for m in ["You've hit your limit · resets 3pm", "Usage limit reached", "5-hour usage limit reached", "Credit balance is too low"] {
+            assert!(is_limit(&failure(&r, "실패", m)), "{m}");
+        }
+        for m in ["exceeded retry limit, last status: 429 Too Many Requests", "Context limit reached", "network error"] {
+            assert!(!is_limit(&failure(&r, "실패", m)), "{m}");
+        }
+        let (res, calls) = run_long("AAAAAAA\n\nBBBBBBB\n\nCCCCCCC", 1, &ChunkCache::default(), |_, _| Err(failure(&Config::default().runners[0], "실패", "You've hit your weekly limit")));
+        let e = res.unwrap_err();
+        assert!(is_limit(&e) && format!("{e:#}").contains("사용 한도"));
+        assert_eq!(calls, ["AAAAAAA"]);
     }
 
     #[test]
