@@ -19,7 +19,8 @@ CLI 번역기를 개선하거나 문제를 이야기할 때 같은 대상을 같
 | 모델 선택, 추론 수준 선택 | 고른 CLI의 모델과 추론 수준 (`model`, `effort`) |
 | ↻ 모델 (모델 목록 받기) | CLI에서 모델 목록을 새로 받는 버튼 (`models_cmd`) |
 | 상태 줄 | 맨 아래 줄. 보고 있는 탭의 진행(끝난 조각·문단 수)·완료·오류와 클립보드 번역 방법. 모든 탭에 있다 (`status_bar`) |
-| 설정 창 | ⚙ 설정으로 여는 창 |
+| 옆 패널 | 기본 창 오른쪽에 하나씩 열리는 용어집·기록·설정 패널. 너비를 함께 쓴다 (`theme::side_panel`, `Side`) |
+| 설정 패널 | **⚙ 설정**으로 여는 옆 패널 (`settings_panel`) |
 | 설치 안 된 CLI | 실행 명령을 PATH에서 찾지 못한 CLI. CLI 목록에 붉게 보인다 |
 | 띄워 두기 | CLI를 미리 띄워 두고 글을 보내 준비 시간을 없애는 방식 (`session_cmd`, `src/session.rs`). Claude와 Codex는 한 번 쓰고 새로 띄우고, Antigravity는 여러 번 다시 쓴다 |
 | 나오는 대로 보여 주기 | 번역이 끝나기 전에 나온 글부터 번역 칸에 보이는 것. 세 CLI 모두 |
@@ -56,7 +57,8 @@ CLI 번역기를 개선하거나 문제를 이야기할 때 같은 대상을 같
 
 | 부르는 이름 | 뜻 |
 | --- | --- |
-| 화면 (`app.rs`) | egui 창, 입력·결과 칸, 설정 창 |
+| 화면 (`app.rs`) | egui 창, 입력·결과 칸, 옆 패널 |
+| 화면 모양 (`theme.rs`) | 색·여백·크기와 탭·패널이 함께 쓰는 칸, 머리, 단추 |
 | 설정 (`config.rs`) | 설정 파일 형식과 기본값 |
 | 언어 인식 (`lang.rs`) | 자동 감지와 대상 언어 결정 |
 | 실행기 (`runner.rs`) | CLI 실행, 자리 채우기, 취소·시간 제한, 모델 목록 받기 |
@@ -65,7 +67,7 @@ CLI 번역기를 개선하거나 문제를 이야기할 때 같은 대상을 같
 | 창 다루기 (`window.rs`) | 창 보이기·숨기기(Win32) |
 | 아이콘 (`assets/icon/`) | S2 시안: 짙은 남색 바탕, 초록 테두리, 초록 `>`, 흰 "가". `make_icon.py`로 크기별 파일을 만든다 |
 | 기록 (`history.rs`) | 번역 기록 읽기·쓰기 |
-| 창 상태 파일 | `%APPDATA%\translator_withCLI\config\window.ron`. 창 위치·크기, 기록·용어집 패널을 열었는지와 너비 (eframe 저장 기능) |
+| 창 상태 파일 | `%APPDATA%\translator_withCLI\config\window.ron`. 창 위치·크기, 열어 둔 옆 패널과 그 너비 (eframe 저장 기능) |
 | 기록 파일 | `%APPDATA%\translator_withCLI\config\history.jsonl` |
 | 설정 파일 | `%APPDATA%\translator_withCLI\config\config.json` |
 | CLI 묶음 (`runners`) | CLI 하나의 실행 방법. TL_UI의 `tlui.config.json`과 같은 구조 |

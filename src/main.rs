@@ -12,6 +12,7 @@ mod picture;
 mod runner;
 mod session;
 mod single;
+mod theme;
 mod tray;
 mod window;
 
@@ -170,8 +171,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(concat!("CLI 번역기 v", env!("CARGO_PKG_VERSION")))
-            .with_inner_size([980.0, 560.0])
-            .with_min_inner_size([640.0, 360.0])
+            .with_inner_size([1040.0, 640.0])
+            .with_min_inner_size([800.0, 440.0])
             .with_icon(eframe::egui::IconData {
                 rgba: include_bytes!("../assets/icon/icon-64.rgba").to_vec(),
                 width: 64,

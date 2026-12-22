@@ -1,5 +1,6 @@
 //! egui 화면
 
+use crate::theme;
 use crate::config::Config;
 use crate::history::{self, History};
 use crate::hotkey::{DoubleCopy, Trigger};
@@ -77,6 +78,14 @@ struct FileTr {
     generation: u64,
 }
 
+/// 기본 창 오른쪽의 옆 패널. 한 번에 하나만 열리고, 모두 같은 자리와 너비를 쓴다
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+enum Side {
+    Glossary,
+    History,
+    Settings,
+}
+
 type ModelsResult = (String, anyhow::Result<(Vec<String>, BTreeMap<String, Vec<String>>)>);
 
 pub struct App {
@@ -104,8 +113,8 @@ pub struct App {
     cancel: Cancel,
     trig_rx: Receiver<Trigger>,
     double_copy: DoubleCopy,
-    settings_open: bool,
-    glossary_open: bool,
+    /// 열려 있는 옆 패널
+    side: Option<Side>,
     /// 용어집 패널에서 고치는 줄들. 바뀌면 바로 설정의 글로 옮긴다
     glossary_rows: crate::glossary::Terms,
     /// 새로 더할 줄
@@ -119,7 +128,6 @@ pub struct App {
     models_rx: Receiver<ModelsResult>,
     models_busy: bool,
     history: History,
-    history_open: bool,
     history_query: String,
     history_clear_armed: bool,
     /// 진행 중인 번역의 기록 거리(결과가 오면 채워서 남긴다)
@@ -177,8 +185,7 @@ fn install_fonts(ctx: &egui::Context) {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_fonts(&cc.egui_ctx);
-        // 스크롤이 생기면 스크롤 바를 늘 보이게 한다(마우스를 올려야 나타나는 얇은 막대 대신)
-        cc.egui_ctx.all_styles_mut(|s| s.spacing.scroll = egui::style::ScrollStyle::solid());
+        theme::apply(&cc.egui_ctx);
         let cfg = Config::load();
         let (result_tx, result_rx) = channel();
         let (trig_tx, trig_rx) = channel();
@@ -224,8 +231,7 @@ impl App {
             last_prewarm: Instant::now() - Duration::from_secs(60),
             trig_rx,
             double_copy,
-            settings_open: false,
-            glossary_open: cc.storage.and_then(|s| eframe::get_value(s, "glossary_open")).unwrap_or(false),
+            side: cc.storage.and_then(|s| eframe::get_value(s, "side")).unwrap_or(None),
             glossary_rows,
             glossary_new: Default::default(),
             glossary_query: String::new(),
@@ -235,7 +241,6 @@ impl App {
             models_rx,
             models_busy: false,
             history,
-            history_open: cc.storage.and_then(|s| eframe::get_value(s, "history_open")).unwrap_or(false),
             history_query: String::new(),
             history_clear_armed: false,
             pending: None,
@@ -306,14 +311,14 @@ impl App {
                 (self.img.busy, t, self.img.error)
             }
         };
-        egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("bottom").frame(theme::bar_frame(ctx, 2)).show(ctx, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.cfg.double_copy {
                     ui.weak("클립보드 번역: Ctrl+C 두 번");
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if busy {
-                        ui.spinner();
+                        ui.add(egui::Spinner::new().size(16.0));
                     }
                     // 파일 이름이나 오류가 길면 줄이고, 마우스를 올리면 모두 보인다
                     let first = text.lines().next().filter(|l| !l.is_empty()).unwrap_or("준비됨");
@@ -456,8 +461,7 @@ impl App {
                 Trigger::Clipboard => self.from_clipboard(ctx),
                 Trigger::Show => {}
                 Trigger::History => {
-                    self.history_open = true;
-                    self.glossary_open = false;
+                    self.side = Some(Side::History);
                 }
                 Trigger::Quit => {
                     self.quitting = true;
@@ -546,7 +550,7 @@ impl App {
     fn lang_combo(ui: &mut egui::Ui, id: &str, value: &mut String, auto_text: String) -> bool {
         let before = value.clone();
         let shown = if value == "auto" { auto_text.clone() } else { lang::label(value).to_string() };
-        egui::ComboBox::from_id_salt(id).selected_text(shown).width(150.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt(id).selected_text(shown).width(if ui.ctx().content_rect().width() < 960.0 { 120.0 } else { 150.0 }).show_ui(ui, |ui| {
             ui.selectable_value(value, "auto".to_string(), auto_text);
             for l in LANGS {
                 ui.selectable_value(value, l.code.to_string(), l.label);
@@ -609,7 +613,7 @@ impl App {
                 let m_before = r.model.clone();
                 let shown = if r.model.is_empty() { "(기본 모델)".to_string() } else { r.model.clone() };
                 // 팝업 크기는 id별로 기억되므로, CLI나 모델 수가 바뀌면 새 id로 다시 잰다(짧은 목록의 크기를 물려받지 않게)
-                egui::ComboBox::from_id_salt(("model", r.id.clone(), r.models.len())).selected_text(shown).width(210.0).height(480.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt(("model", r.id.clone(), r.models.len())).selected_text(shown).truncate().width((ui.available_width() - 220.0).clamp(110.0, 210.0)).height(480.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut r.model, String::new(), "(기본 모델)");
                     for m in r.models.clone() {
                         ui.selectable_value(&mut r.model, m.clone(), m);
@@ -660,67 +664,57 @@ impl App {
         }
     }
 
-    /// 기본 창 오른쪽의 기록 패널. 너비는 끌어서 바꾸고, 다음 실행 때도 그대로다.
-    fn history_panel(&mut self, ctx: &egui::Context) {
-        let mut open = self.history_open;
+    /// 옆 패널: 번역 기록
+    fn history_panel(&mut self, ui: &mut egui::Ui) {
+        let mut open = true;
         let mut load: Option<usize> = None;
         let mut remove: Option<usize> = None;
         let mut clear = false;
-        egui::SidePanel::right("history_panel").resizable(true).default_width(320.0).width_range(220.0..=900.0).show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.strong("번역 기록");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("닫기").clicked() {
-                        open = false;
-                    }
-                });
+        {
+            theme::header(ui, "번역 기록", &format!("{}개", self.history.entries.len()), |ui| {
+                if ui.button("닫기").clicked() {
+                    open = false;
+                }
+                let label = if self.history_clear_armed { "정말 모두 지우기" } else { "모두 지우기" };
+                if ui.add_enabled(!self.history.entries.is_empty(), egui::Button::new(label)).clicked() {
+                    clear = self.history_clear_armed;
+                    self.history_clear_armed = !self.history_clear_armed;
+                }
             });
-            ui.horizontal(|ui| {
-                ui.label("찾기");
-                ui.add(egui::TextEdit::singleline(&mut self.history_query).hint_text("원문이나 번역문의 글").desired_width((ui.available_width() - 120.0).max(80.0)));
-                ui.weak(format!("{}개", self.history.entries.len()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if self.history_clear_armed { "정말 모두 지우기" } else { "모두 지우기" };
-                    let b = ui.add_enabled(!self.history.entries.is_empty(), egui::Button::new(label));
-                    if b.clicked() {
-                        if self.history_clear_armed {
-                            clear = true;
-                        }
-                        self.history_clear_armed = !self.history_clear_armed;
-                    }
-                });
-            });
+            ui.add(theme::field(&mut self.history_query).hint_text("찾기: 원문이나 번역문의 글").desired_width(f32::INFINITY));
             if self.cfg.history_max == 0 {
                 ui.weak("기록을 남기지 않는 중입니다(설정의 '남길 번역 기록 수'가 0).");
             }
-            ui.separator();
             let q = self.history_query.to_lowercase();
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (i, e) in self.history.entries.iter().enumerate().rev() {
                     if !q.is_empty() && !e.input.to_lowercase().contains(&q) && !e.output.to_lowercase().contains(&q) {
                         continue;
                     }
-                    ui.add(egui::Label::new(egui::RichText::new(format!("{} · {} → {} · {} {}", e.time, lang::label(&e.source), lang::label(&e.target), e.runner, e.model)).weak().small()).wrap());
                     let one = |s: &str| {
                         let line: String = s.lines().next().unwrap_or("").chars().take(80).collect();
                         if line.chars().count() < s.chars().count() { format!("{line}…") } else { line }
                     };
-                    ui.label(one(&e.input));
-                    ui.label(egui::RichText::new(one(&e.output)).strong());
-                    ui.horizontal(|ui| {
-                        if ui.small_button("불러오기").on_hover_text("원문과 번역을 칸에 넣습니다").clicked() {
-                            load = Some(i);
-                        }
-                        if ui.small_button("지우기").clicked() {
-                            remove = Some(i);
-                        }
+                    theme::card(ui).show(ui, |ui| {
+                        ui.set_width(ui.available_width().max(0.0));
+                        ui.add(egui::Label::new(egui::RichText::new(format!("{} · {} → {} · {} {}", e.time, lang::label(&e.source), lang::label(&e.target), e.runner, e.model)).weak().small()).wrap());
+                        ui.label(one(&e.input));
+                        ui.label(egui::RichText::new(one(&e.output)).strong());
+                        ui.horizontal(|ui| {
+                            if ui.button("불러오기").on_hover_text("원문과 번역을 칸에 넣습니다").clicked() {
+                                load = Some(i);
+                            }
+                            if ui.button("지우기").clicked() {
+                                remove = Some(i);
+                            }
+                        });
                     });
-                    ui.separator();
                 }
             });
-        });
-        self.history_open = open;
+        }
+        if !open {
+            self.side = None;
+        }
         if let Some(i) = load {
             let e = self.history.entries[i].clone();
             self.input = e.input;
@@ -747,137 +741,128 @@ impl App {
         }
     }
 
-    fn settings_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.settings_open;
+    /// 옆 패널: 설정
+    fn settings_panel(&mut self, ui: &mut egui::Ui) {
+        let mut open = true;
         let mut save = false;
-        // 제목 줄과 여백을 뺀 높이. 창이 작아도 맨 아래까지 스크롤되게 한다
-        let max_h = (ctx.content_rect().height() - 90.0).max(120.0);
-        egui::Window::new("설정").open(&mut open).resizable(false).vscroll(true).max_height(max_h).show(ctx, |ui| {
-            egui::Grid::new("settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("주 언어");
-                save |= pick_lang(ui, "pl", &mut self.cfg.primary_lang);
-                ui.end_row();
-                ui.label("보조 언어");
-                save |= pick_lang(ui, "sl", &mut self.cfg.secondary_lang);
-                ui.end_row();
-                ui.label("");
-                ui.weak("주 언어로 쓴 글 → 보조 언어, 그 밖 → 주 언어");
-                ui.end_row();
-
-                ui.label("Ctrl+C 두 번");
-                if ui.checkbox(&mut self.cfg.double_copy, "클립보드 글 바로 번역").changed() {
+        theme::header(ui, "설정", "바꾸면 바로 저장됩니다", |ui| {
+            if ui.button("닫기").clicked() {
+                open = false;
+            }
+        });
+        egui::ScrollArea::vertical().id_salt("settings").auto_shrink([false, false]).show(ui, |ui| {
+            let num = |ui: &mut egui::Ui, label: &str, d: egui::DragValue<'_>, hint: &str| {
+                let mut changed = false;
+                theme::row(ui, label, |ui| {
+                    let r = ui.add(d);
+                    changed = r.changed();
+                    if !hint.is_empty() {
+                        r.on_hover_text(hint);
+                    }
+                });
+                changed
+            };
+            theme::section(ui, "언어", |ui| {
+                theme::row(ui, "주 언어", |ui| save |= pick_lang(ui, "pl", &mut self.cfg.primary_lang));
+                theme::row(ui, "보조 언어", |ui| save |= pick_lang(ui, "sl", &mut self.cfg.secondary_lang));
+                theme::note(ui, "주 언어로 쓴 글은 보조 언어로, 그 밖의 글은 주 언어로 번역합니다.");
+            });
+            theme::section(ui, "번역 시작", |ui| {
+                if ui.checkbox(&mut self.cfg.double_copy, "Ctrl+C 두 번으로 클립보드 글 번역").changed() {
                     self.double_copy.enabled.store(self.cfg.double_copy, Ordering::Relaxed);
                     save = true;
                 }
-                ui.end_row();
-                ui.label("두 번 누르는 간격(ms)");
-                if ui.add(egui::DragValue::new(&mut self.cfg.double_copy_ms).range(200..=1500)).changed() {
+                if num(ui, "두 번 누르는 간격(ms)", egui::DragValue::new(&mut self.cfg.double_copy_ms).range(200..=1500), "") {
                     self.double_copy.window_ms.store(self.cfg.double_copy_ms, Ordering::Relaxed);
                     save = true;
                 }
-                ui.end_row();
-
-                ui.label("입력 중 자동 번역");
-                save |= ui.checkbox(&mut self.cfg.auto_translate, "입력이 멈추면 번역").changed();
-                ui.end_row();
-                ui.label("기다리는 시간(ms)");
-                save |= ui.add(egui::DragValue::new(&mut self.cfg.debounce_ms).range(200..=3000)).changed();
-                ui.end_row();
-                ui.label("긴 글 나누기(자)");
-                save |= ui
-                    .add(egui::DragValue::new(&mut self.cfg.chunk_chars).range(0..=20000))
-                    .on_hover_text("원문이 이보다 길면 문단 단위로 나눠 번역합니다. 0이면 나누지 않습니다")
-                    .changed();
-                ui.end_row();
-                ui.label("긴 글 동시 번역(조각)");
-                save |= ui
-                    .add(egui::DragValue::new(&mut self.cfg.chunk_parallel).range(1..=8))
-                    .on_hover_text("나눈 조각을 몇 개씩 동시에 번역할지. 많을수록 빠르고, 1이면 차례로 번역하며 앞 조각의 번역을 이어 받아 용어와 말투가 더 고릅니다")
-                    .changed();
-                ui.end_row();
-                ui.label("조각 사이 문맥(자)");
-                save |= ui
-                    .add(egui::DragValue::new(&mut self.cfg.chunk_context_chars).range(0..=3000))
-                    .on_hover_text("다음 조각을 보낼 때 앞 조각의 끝부분을 이만큼 함께 보내 문맥을 잇습니다(동시에 번역할 때는 원문만). 0이면 보내지 않습니다")
-                    .changed();
-                ui.end_row();
-                ui.label("시간 제한(초, 조각마다)");
-                save |= ui.add(egui::DragValue::new(&mut self.cfg.timeout_secs).range(10..=600)).changed();
-                ui.end_row();
-
-                ui.label("Windows 시작 때");
-                if ui.checkbox(&mut self.autostart, "자동 실행 (트레이에서 시작)").on_hover_text("이 PC에 로그인하면 창 없이 트레이에서 시작합니다").changed() {
-                    if let Err(e) = crate::autostart::set(self.autostart) {
-                        self.autostart = crate::autostart::is_enabled();
-                        self.say(e, true);
-                    }
-                }
-                ui.end_row();
-
-                ui.label("창을 닫으면");
-                save |= ui.checkbox(&mut self.cfg.close_to_tray, "끝내지 않고 트레이로 숨김").changed();
-                ui.end_row();
-                ui.label("남길 번역 기록 수");
-                if ui.add(egui::DragValue::new(&mut self.cfg.history_max).range(0..=5000)).on_hover_text("0이면 기록을 남기지 않습니다").changed() {
-                    if self.cfg.history_max > 0 {
-                        self.history.trim(self.cfg.history_max);
-                    }
-                    save = true;
-                }
-                ui.end_row();
-                ui.label("기록 남길 날수");
-                if ui.add(egui::DragValue::new(&mut self.cfg.history_days).range(0..=3650)).on_hover_text("이보다 오래된 기록은 프로그램을 시작할 때 지웁니다. 0이면 날짜로 지우지 않습니다").changed() {
-                    save = true;
-                }
-                ui.end_row();
-                ui.label("파일 번역 동시 실행");
-                if ui
-                    .add(egui::DragValue::new(&mut self.cfg.file_parallel).range(1..=8))
-                    .on_hover_text("파일을 번역할 때 CLI를 몇 개까지 함께 돌릴지. 많을수록 빠르지만 CLI 사용량을 빨리 쓰고 사용 한도에 걸리기 쉽습니다")
-                    .changed()
-                {
-                    save = true;
-                }
-                ui.end_row();
-                ui.label("파일 저장 폴더");
-                ui.horizontal(|ui| {
-                    let shown = if self.cfg.file_out_dir.is_empty() { "원본 파일이 있는 폴더".to_string() } else { self.cfg.file_out_dir.clone() };
-                    ui.label(shown);
-                    if ui.small_button("바꾸기…").clicked() {
+                save |= ui.checkbox(&mut self.cfg.auto_translate, "입력 중 자동 번역").on_hover_text("입력이 멈추면 번역합니다").changed();
+                save |= num(ui, "기다리는 시간(ms)", egui::DragValue::new(&mut self.cfg.debounce_ms).range(200..=3000), "입력이 멈춘 뒤 이만큼 기다렸다가 번역합니다");
+                save |= num(ui, "시간 제한(초, 조각마다)", egui::DragValue::new(&mut self.cfg.timeout_secs).range(10..=600), "");
+            });
+            theme::section(ui, "긴 글", |ui| {
+                save |= num(ui, "긴 글 나누기(자)", egui::DragValue::new(&mut self.cfg.chunk_chars).range(0..=20000), "원문이 이보다 길면 문단 단위로 나눠 번역합니다. 0이면 나누지 않습니다");
+                save |= num(
+                    ui,
+                    "긴 글 동시 번역(조각)",
+                    egui::DragValue::new(&mut self.cfg.chunk_parallel).range(1..=8),
+                    "나눈 조각을 몇 개씩 동시에 번역할지. 많을수록 빠르고, 1이면 차례로 번역하며 앞 조각의 번역을 이어 받아 용어와 말투가 더 고릅니다",
+                );
+                save |= num(
+                    ui,
+                    "조각 사이 문맥(자)",
+                    egui::DragValue::new(&mut self.cfg.chunk_context_chars).range(0..=3000),
+                    "다음 조각을 보낼 때 앞 조각의 끝부분을 이만큼 함께 보내 문맥을 잇습니다(동시에 번역할 때는 원문만). 0이면 보내지 않습니다",
+                );
+            });
+            theme::section(ui, "파일 번역", |ui| {
+                save |= num(
+                    ui,
+                    "파일 번역 동시 실행",
+                    egui::DragValue::new(&mut self.cfg.file_parallel).range(1..=8),
+                    "파일을 번역할 때 CLI를 몇 개까지 함께 돌릴지. 많을수록 빠르지만 CLI 사용량을 빨리 쓰고 사용 한도에 걸리기 쉽습니다",
+                );
+                theme::row(ui, "파일 저장 폴더", |ui| {
+                    if ui.button("바꾸기…").clicked() {
                         if let Some(d) = rfd::FileDialog::new().set_title("번역한 파일을 저장할 폴더").pick_folder() {
                             self.cfg.file_out_dir = d.to_string_lossy().to_string();
                             save = true;
                         }
                     }
-                    if !self.cfg.file_out_dir.is_empty() && ui.small_button("원본 폴더로").clicked() {
+                });
+                if self.cfg.file_out_dir.is_empty() {
+                    theme::note(ui, "원본 파일이 있는 폴더에 저장합니다.");
+                } else {
+                    theme::note(ui, &self.cfg.file_out_dir);
+                    if ui.button("원본 폴더로").clicked() {
                         self.cfg.file_out_dir.clear();
                         save = true;
                     }
+                }
+            });
+            theme::section(ui, "번역 기록", |ui| {
+                if num(ui, "남길 번역 기록 수", egui::DragValue::new(&mut self.cfg.history_max).range(0..=5000), "0이면 기록을 남기지 않습니다") {
+                    if self.cfg.history_max > 0 {
+                        self.history.trim(self.cfg.history_max);
+                    }
+                    save = true;
+                }
+                save |= num(
+                    ui,
+                    "기록 남길 날수",
+                    egui::DragValue::new(&mut self.cfg.history_days).range(0..=3650),
+                    "이보다 오래된 기록은 프로그램을 시작할 때 지웁니다. 0이면 날짜로 지우지 않습니다",
+                );
+            });
+            theme::section(ui, "프로그램", |ui| {
+                if ui.checkbox(&mut self.autostart, "Windows 시작 때 자동 실행").on_hover_text("이 PC에 로그인하면 창 없이 트레이에서 시작합니다").changed() {
+                    if let Err(e) = crate::autostart::set(self.autostart) {
+                        self.autostart = crate::autostart::is_enabled();
+                        self.say(e, true);
+                    }
+                }
+                save |= ui.checkbox(&mut self.cfg.close_to_tray, "창을 닫으면 트레이로 숨김").changed();
+            });
+            theme::section(ui, "데이터", |ui| {
+                theme::row(ui, "설정 파일", |ui| {
+                    if ui.button("열기").on_hover_text(Config::path().display().to_string()).clicked() {
+                        let _ = std::process::Command::new("explorer").arg(Config::path()).spawn();
+                    }
                 });
-                ui.end_row();
+                theme::row(ui, "데이터 폴더", |ui| {
+                    let dir = Config::path().parent().map(|d| d.to_path_buf()).unwrap_or_default();
+                    let hint = format!("{}\n설정(config.json), 번역 기록(history.jsonl), 창 상태(window.ron)가 있습니다", dir.display());
+                    if ui.button("폴더 열기").on_hover_text(hint).clicked() {
+                        let _ = std::fs::create_dir_all(&dir);
+                        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                    }
+                });
+                theme::note(ui, "CLI 명령과 모델 목록은 설정 파일의 runners에서 고칠 수 있습니다.");
             });
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.weak(format!("설정 파일: {}", Config::path().display()));
-                if ui.small_button("열기").clicked() {
-                    let _ = std::process::Command::new("explorer").arg(Config::path()).spawn();
-                }
-            });
-            ui.horizontal(|ui| {
-                let dir = Config::path().parent().map(|d| d.to_path_buf()).unwrap_or_default();
-                ui.weak(format!("데이터 폴더: {}", dir.display()));
-                if ui
-                    .small_button("폴더 열기")
-                    .on_hover_text("설정(config.json), 번역 기록(history.jsonl), 창 상태(window.ron)가 있는 폴더를 탐색기로 엽니다")
-                    .clicked()
-                {
-                    let _ = std::fs::create_dir_all(&dir);
-                    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
-                }
-            });
-            ui.weak("CLI 명령·모델 목록은 설정 파일의 runners에서 고칠 수 있습니다.");
         });
-        self.settings_open = open;
+        if !open {
+            self.side = None;
+        }
         if save {
             self.cfg.save();
         }
@@ -885,26 +870,22 @@ impl App {
 }
 
 impl App {
-    /// 기본 창 오른쪽의 용어집 패널. 기록 패널과 같은 자리에 하나씩 열린다
-    fn glossary_panel(&mut self, ctx: &egui::Context) {
-        let mut open = self.glossary_open;
+    /// 옆 패널: 용어집
+    fn glossary_panel(&mut self, ui: &mut egui::Ui) {
+        let mut open = true;
         let mut save = false;
         let mut rows_changed = false;
-        egui::SidePanel::right("glossary_panel").resizable(true).default_width(320.0).width_range(240.0..=900.0).show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.strong("용어집");
-                ui.weak(format!("{}개", crate::glossary::parse(&self.cfg.glossary).0.len()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("닫기").clicked() {
-                        open = false;
-                    }
-                    let label = if self.glossary_as_text { "목록으로" } else { "글로 고치기" };
-                    if ui.small_button(label).on_hover_text("한 줄에 하나씩 \"원문 = 번역\"으로 적은 글을 한꺼번에 붙여 넣거나 고칩니다").clicked() {
-                        self.glossary_as_text = !self.glossary_as_text;
-                        self.glossary_rows = crate::glossary::rows(&self.cfg.glossary);
-                    }
-                });
+        {
+            let count = format!("{}개", crate::glossary::parse(&self.cfg.glossary).0.len());
+            theme::header(ui, "용어집", &count, |ui| {
+                if ui.button("닫기").clicked() {
+                    open = false;
+                }
+                let label = if self.glossary_as_text { "목록으로" } else { "글로 고치기" };
+                if ui.button(label).on_hover_text("한 줄에 하나씩 \"원문 = 번역\"으로 적은 글을 한꺼번에 붙여 넣거나 고칩니다").clicked() {
+                    self.glossary_as_text = !self.glossary_as_text;
+                    self.glossary_rows = crate::glossary::rows(&self.cfg.glossary);
+                }
             });
             ui.add(egui::Label::new(egui::RichText::new("다음 번역부터 쓰입니다. 그대로 둘 이름은 양쪽을 같게 적습니다.").weak().small()).wrap());
             if self.glossary_as_text {
@@ -912,25 +893,23 @@ impl App {
                 if bad > 0 {
                     ui.colored_label(ui.visuals().error_fg_color, format!("읽지 못한 줄 {bad}개 (= 양쪽에 낱말이 있어야 합니다)"));
                 }
-                ui.separator();
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    let r = ui.add(egui::TextEdit::multiline(&mut self.cfg.glossary).desired_rows(16).desired_width(f32::INFINITY).hint_text("library = 도서관\nLumen = Lumen"));
-                    self.glossary_dirty |= r.changed();
-                    save |= r.lost_focus();
-                });
-                return;
-            }
+                let h = ui.available_height();
+                let r = theme::text_pane(ui, "glossary-text", h, &mut self.cfg.glossary, "library = 도서관\nLumen = Lumen");
+                self.glossary_dirty |= r.changed();
+                save |= r.lost_focus();
+            } else {
             // 새 용어 더하기
-            // 칸 하나의 크기: 단추(48)와 "=", 사이 간격을 뺀 나머지를 둘로 나눈다
-            let field = |ui: &egui::Ui| egui::vec2(((ui.available_width() - 48.0 - 10.0 - 3.0 * ui.spacing().item_spacing.x) / 2.0).max(50.0), 20.0);
+            // 칸 하나의 크기: 단추(62)와 "=", 사이 간격을 뺀 나머지를 둘로 나눈다
+            let field = |ui: &egui::Ui| egui::vec2(((ui.available_width() - 62.0 - 10.0 - 3.0 * ui.spacing().item_spacing.x) / 2.0).max(50.0), theme::CONTROL_H);
+            let button = egui::vec2(62.0, theme::CONTROL_H);
             ui.horizontal(|ui| {
                 let size = field(ui);
-                let a = ui.add_sized(size, egui::TextEdit::singleline(&mut self.glossary_new.0).hint_text("원문"));
+                let a = ui.add_sized(size, theme::field(&mut self.glossary_new.0).hint_text("원문"));
                 ui.label("=");
-                let b = ui.add_sized(size, egui::TextEdit::singleline(&mut self.glossary_new.1).hint_text("번역"));
+                let b = ui.add_sized(size, theme::field(&mut self.glossary_new.1).hint_text("번역"));
                 let ready = !self.glossary_new.0.trim().is_empty() && !self.glossary_new.1.trim().is_empty();
                 let enter = (a.lost_focus() || b.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let add = ui.add_enabled(ready, egui::Button::new("추가"));
+                let add = ui.add_enabled(ready, egui::Button::new("추가").min_size(button));
                 if ready && (add.clicked() || enter) {
                     self.glossary_rows.push(std::mem::take(&mut self.glossary_new));
                     rows_changed = true;
@@ -938,10 +917,7 @@ impl App {
                     a.request_focus();
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label("찾기");
-                ui.add(egui::TextEdit::singleline(&mut self.glossary_query).hint_text("원문이나 번역의 글").desired_width(f32::INFINITY));
-            });
+            ui.add(theme::field(&mut self.glossary_query).hint_text("찾기: 원문이나 번역의 글").desired_width(f32::INFINITY));
             ui.separator();
             let q = self.glossary_query.trim().to_lowercase();
             let mut remove = None;
@@ -963,14 +939,14 @@ impl App {
                                 ui.label("=");
                             }
                             let text = if k == 0 { &mut row.0 } else { &mut row.1 };
-                            let mut edit = egui::TextEdit::singleline(text).id(egui::Id::new(("glossary", i, k)));
+                            let mut edit = theme::field(text).id(egui::Id::new(("glossary", i, k)));
                             // 한쪽이 빈 줄은 번역에 쓰이지 않는다
                             edit = edit.hint_text(egui::RichText::new("비어 있음").color(ui.visuals().error_fg_color));
                             let r = ui.add_sized(size, edit);
                             rows_changed |= r.changed();
                             save |= r.lost_focus();
                         }
-                        if ui.small_button("지우기").clicked() {
+                        if ui.add(egui::Button::new("지우기").min_size(button)).clicked() {
                             remove = Some(i);
                         }
                     });
@@ -981,12 +957,15 @@ impl App {
                 rows_changed = true;
                 save = true;
             }
-        });
+            }
+        }
         if rows_changed {
             self.cfg.glossary = crate::glossary::to_text(&self.glossary_rows);
             self.glossary_dirty = true;
         }
-        self.glossary_open = open;
+        if !open {
+            self.side = None;
+        }
         if self.glossary_dirty && (save || !open) {
             self.glossary_dirty = false;
             self.cfg.save();
@@ -1152,28 +1131,39 @@ impl App {
     fn file_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut pick: Option<std::path::PathBuf> = None;
         let mut start = false;
-        ui.add_space(8.0);
-        ui.heading("파일 번역");
-        ui.weak("Word(.docx)·PowerPoint(.pptx)·PDF 파일을 통째로 번역해 새 파일로 저장합니다. 파일을 창에 끌어 놓아도 됩니다.");
-        ui.add_space(8.0);
-        ui.scope(|ui| {
-        ui.set_max_width(640.0);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!self.file.busy, egui::Button::new("파일 고르기…")).clicked() {
-                    pick = rfd::FileDialog::new().set_title("번역할 파일").add_filter("문서 (docx, pptx, pdf)", &["docx", "pptx", "pdf"]).pick_file();
-                }
-                match &self.file.path {
-                    Some(p) => ui.label(p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).on_hover_text(p.display().to_string()),
-                    None => ui.weak("Word(.docx)·PowerPoint(.pptx)·PDF를 고르거나 창에 끌어 놓으세요"),
-                };
+        let width = ui.available_width().min(720.0);
+        let side = ((ui.available_width() - width) / 2.0).max(0.0);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+        ui.add_space(side);
+        ui.vertical(|ui| {
+            ui.set_width((width - ui.spacing().scroll.bar_width - 8.0).max(0.0));
+            theme::header(ui, "번역할 파일", "Word(.docx), PowerPoint(.pptx), PDF", |_| {});
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width().max(0.0));
+                ui.vertical_centered(|ui| {
+                    ui.add_space(12.0);
+                    match &self.file.path {
+                        Some(p) => {
+                            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                            ui.add(egui::Label::new(egui::RichText::new(name).strong()).truncate()).on_hover_text(p.display().to_string());
+                        }
+                        None => {
+                            ui.weak("파일을 창에 끌어 놓거나 고르세요");
+                        }
+                    }
+                    let label = if self.file.path.is_some() { "다른 파일 고르기…" } else { "파일 고르기…" };
+                    if ui.add_enabled(!self.file.busy, egui::Button::new(label)).clicked() {
+                        pick = rfd::FileDialog::new().set_title("번역할 파일").add_filter("문서 (docx, pptx, pdf)", &["docx", "pptx", "pdf"]).pick_file();
+                    }
+                    ui.add_space(4.0);
+                });
             });
             if self.file.doc.is_some() {
                 let (source, target) = self.file_langs();
-                ui.label(format!(
-                    "{} → {}   (위쪽 줄의 언어 선택을 따릅니다)",
-                    source.as_deref().map(lang::label).unwrap_or("자동(알 수 없음)"),
-                    lang::label(&target)
-                ));
+                ui.add_space(4.0);
+                let langs = format!("{} → {} (위쪽 줄의 언어 선택을 따릅니다)", source.as_deref().map(lang::label).unwrap_or("자동(알 수 없음)"), lang::label(&target));
+                theme::header(ui, "저장할 곳", &langs, |_| {});
                 // 저장 경로: 직접 바꾸지 않았으면 대상 언어에 맞춰 정한다
                 if let Some(doc) = &self.file.doc {
                     if !self.file.out_custom && self.file.out_lang != target {
@@ -1181,11 +1171,7 @@ impl App {
                         self.file.out_lang = target.clone();
                     }
                 }
-                ui.horizontal(|ui| {
-                    ui.label("저장:");
-                    if ui.add_enabled(!self.file.busy, egui::TextEdit::singleline(&mut self.file.out).desired_width(400.0)).changed() {
-                        self.file.out_custom = true;
-                    }
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), theme::CONTROL_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add_enabled(!self.file.busy, egui::Button::new("바꾸기…")).clicked() {
                         let cur = std::path::PathBuf::from(&self.file.out);
                         let ext = self.file.doc.as_ref().map(|d| d.kind.out_ext()).unwrap_or("docx");
@@ -1201,23 +1187,26 @@ impl App {
                             self.file.out_custom = true;
                         }
                     }
+                    if ui.add_enabled(!self.file.busy, theme::field(&mut self.file.out).desired_width(f32::INFINITY)).changed() {
+                        self.file.out_custom = true;
+                    }
                 });
                 if self.file.doc.as_ref().is_some_and(|d| d.kind == crate::doc::Kind::Pdf) {
                     ui.weak("PDF는 글만 꺼내 Word(.docx) 파일로 만듭니다. 배치·그림·표 모양은 남지 않습니다.");
                 }
             }
-            ui.separator();
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if self.file.busy {
                     if ui.button("중지").clicked() {
                         self.file_cancel.kill();
                     }
                     let (d, n) = self.file.progress;
-                    ui.add(egui::ProgressBar::new(if n > 0 { d as f32 / n as f32 } else { 0.0 }).desired_width(180.0).text(format!("{d}/{n} 문단")));
+                    ui.add(egui::ProgressBar::new(if n > 0 { d as f32 / n as f32 } else { 0.0 }).desired_width(ui.available_width()).desired_height(theme::CONTROL_H).corner_radius(6.0).text(format!("{d}/{n} 문단")));
                     ctx.request_repaint_after(Duration::from_millis(500));
                 } else {
                     let ready = self.file.doc.as_ref().is_some_and(|d| !d.segments.is_empty()) && !self.file.loading;
-                    if ui.add_enabled(ready, egui::Button::new("번역 시작")).clicked() {
+                    if theme::primary(ui, ready, "번역 시작").clicked() {
                         start = true;
                     }
                     if let Some(p) = &self.file.result {
@@ -1230,6 +1219,8 @@ impl App {
                     }
                 }
             });
+        });
+        });
         });
         if let Some(p) = pick {
             self.file_pick(ctx, p);
@@ -1323,8 +1314,7 @@ impl eframe::App for App {
             self.start_translate(ctx, true);
         }
 
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.add_space(4.0);
+        egui::TopBottomPanel::top("top").frame(theme::bar_frame(ctx, 8)).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 for (t, label) in [(Tab::Text, "글 번역"), (Tab::File, "파일 번역"), (Tab::Image, "이미지 번역")] {
                     if ui.selectable_label(self.tab == t, egui::RichText::new(label).strong()).clicked() {
@@ -1332,51 +1322,46 @@ impl eframe::App for App {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("⚙ 설정").clicked() {
-                        self.settings_open = !self.settings_open;
-                    }
-                    // 두 패널은 같은 자리를 쓰므로 하나를 열면 다른 하나는 닫는다
-                    if ui.button("기록").on_hover_text("번역 기록").clicked() {
-                        self.history_open = !self.history_open;
-                        self.glossary_open = false;
-                    }
-                    if ui.button("용어집").on_hover_text("이름이나 업무 용어를 어떻게 번역할지 정해 둡니다").clicked() {
-                        self.glossary_open = !self.glossary_open;
-                        self.history_open = false;
+                    for (side, label, hint) in [
+                        (Side::Settings, "⚙ 설정", "프로그램 설정"),
+                        (Side::History, "기록", "번역 기록"),
+                        (Side::Glossary, "용어집", "이름이나 업무 용어를 어떻게 번역할지 정해 둡니다"),
+                    ] {
+                        let open = self.side == Some(side);
+                        if ui.add(egui::Button::new(label).selected(open)).on_hover_text(hint).clicked() {
+                            self.side = (!open).then_some(side);
+                        }
                     }
                 });
             });
-            ui.add_space(2.0);
             self.top_bar(ui, ctx);
-            ui.add_space(4.0);
         });
 
         self.status_bar(ctx);
 
-        if self.history_open {
-            self.history_panel(ctx);
+        if let Some(side) = self.side {
+            theme::side_panel(ctx, |ui| match side {
+                Side::Glossary => self.glossary_panel(ui),
+                Side::History => self.history_panel(ui),
+                Side::Settings => self.settings_panel(ui),
+            });
         }
-        if self.glossary_open {
-            self.glossary_panel(ctx);
-        } else if self.glossary_dirty {
-            // 적던 중에 위쪽 줄의 단추로 닫은 경우
+        if self.glossary_dirty && self.side != Some(Side::Glossary) {
+            // 적던 중에 용어집 패널을 닫거나 다른 패널로 바꾼 경우
             self.glossary_dirty = false;
             self.cfg.save();
         }
 
         match self.tab {
             Tab::File => {
-                egui::CentralPanel::default().show(ctx, |ui| self.file_tab(ui, ctx));
+                egui::CentralPanel::default().frame(theme::body_frame(ctx)).show(ctx, |ui| self.file_tab(ui, ctx));
             }
             Tab::Image => {
-                egui::CentralPanel::default().show(ctx, |ui| self.image_tab(ui, ctx));
+                egui::CentralPanel::default().frame(theme::body_frame(ctx)).show(ctx, |ui| self.image_tab(ui, ctx));
             }
             Tab::Text => self.text_tab(ctx),
         }
 
-        if self.settings_open {
-            self.settings_window(ctx);
-        }
     }
 
     /// 트레이에서 끝낼 때는 창이 숨어 있어 끝날 때 저장이 안 될 수 있으므로 자주 저장한다(작은 파일)
@@ -1385,8 +1370,7 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, "history_open", &self.history_open);
-        eframe::set_value(storage, "glossary_open", &self.glossary_open);
+        eframe::set_value(storage, "side", &self.side);
         eframe::set_value(storage, "tab", &self.tab);
     }
 
@@ -1402,57 +1386,41 @@ impl eframe::App for App {
 
 impl App {
     fn text_tab(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let h = ui.available_height() - 34.0;
-            ui.columns(2, |cols| {
+        egui::CentralPanel::default().frame(theme::body_frame(ctx)).show(ctx, |ui| {
+            theme::columns(ui, |cols| {
                 // 원문
                 let ui = &mut cols[0];
-                egui::ScrollArea::vertical().id_salt("in").max_height(h).show(ui, |ui| {
-                    let r = ui.add_sized(
-                        [ui.available_width(), h],
-                        egui::TextEdit::multiline(&mut self.input)
-                            .hint_text("번역할 글을 입력하거나 붙여 넣으세요 (Ctrl+Enter: 바로 번역)")
-                            .font(egui::TextStyle::Body)
-                            .desired_width(f32::INFINITY),
-                    );
-                    if r.changed() {
-                        self.last_edit = Some(Instant::now());
-                        if self.input.trim().is_empty() {
-                            self.output.clear();
-                            self.detected = None;
-                            self.last_key.clear();
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.weak(format!("{}자", self.input.chars().count()));
-                    if ui.small_button("지우기").clicked() {
+                theme::header(ui, "원문", &format!("{}자", self.input.chars().count()), |ui| {
+                    if ui.add_enabled(!self.input.is_empty(), egui::Button::new("지우기")).clicked() {
                         self.input.clear();
                         self.output.clear();
                         self.detected = None;
                         self.last_key.clear();
                     }
-                    if ui.small_button("붙여넣고 번역").clicked() {
+                    if ui.button("붙여넣고 번역").on_hover_text("클립보드의 글을 넣고 바로 번역합니다").clicked() {
                         self.from_clipboard(ui.ctx());
                     }
                 });
+                let h = ui.available_height();
+                let r = theme::text_pane(ui, "in", h, &mut self.input, "번역할 글을 입력하거나 붙여 넣으세요 (Ctrl+Enter: 바로 번역)");
+                if r.changed() {
+                    self.last_edit = Some(Instant::now());
+                    if self.input.trim().is_empty() {
+                        self.output.clear();
+                        self.detected = None;
+                        self.last_key.clear();
+                    }
+                }
 
                 // 번역 결과
                 let ui = &mut cols[1];
-                egui::ScrollArea::vertical().id_salt("out").max_height(h).show(ui, |ui| {
-                    let mut out = self.output.as_str();
-                    ui.add_sized(
-                        [ui.available_width(), h],
-                        egui::TextEdit::multiline(&mut out).font(egui::TextStyle::Body).desired_width(f32::INFINITY),
-                    );
-                });
-                ui.horizontal(|ui| {
+                theme::header(ui, "번역", "", |ui| {
                     if ui.add_enabled(!self.output.is_empty(), egui::Button::new("복사")).clicked() {
                         ui.ctx().copy_text(self.output.clone());
                         self.status = "번역문을 복사했습니다".into();
                         self.error = false;
                     }
-                    if ui.add_enabled(!self.input.trim().is_empty() && !self.busy, egui::Button::new("다시")).clicked() {
+                    if ui.add_enabled(!self.input.trim().is_empty() && !self.busy, egui::Button::new("다시")).on_hover_text("처음부터 다시 번역합니다").clicked() {
                         let ctx = ui.ctx().clone();
                         self.start_translate(&ctx, true);
                     }
@@ -1460,9 +1428,11 @@ impl App {
                         self.stop();
                     }
                 });
+                let h = ui.available_height();
+                let mut out = self.output.as_str();
+                theme::text_pane(ui, "out", h, &mut out, "번역이 여기에 나옵니다");
             });
         });
-
     }
 }
 
@@ -1621,13 +1591,17 @@ impl App {
         }
     }
 
+    fn img_browse(&mut self, ctx: &egui::Context) {
+        if let Some(p) = rfd::FileDialog::new().set_title("번역할 그림").add_filter("그림", crate::picture::EXTS).pick_file() {
+            self.img_load_file(ctx, &p);
+        }
+    }
+
     fn image_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let can_image = self.cfg.runner().is_some_and(|r| !r.image_cmd.is_empty());
         ui.horizontal(|ui| {
             if ui.button("그림 고르기…").clicked() {
-                if let Some(p) = rfd::FileDialog::new().set_title("번역할 그림").add_filter("그림", crate::picture::EXTS).pick_file() {
-                    self.img_load_file(ctx, &p);
-                }
+                self.img_browse(ctx);
             }
             if ui.button("붙여넣기").on_hover_text("클립보드의 그림 (Ctrl+V)").clicked() {
                 self.img_paste(ctx);
@@ -1636,39 +1610,48 @@ impl App {
             if ui.add_enabled(has && self.img.sel.is_some(), egui::Button::new("영역 지우기")).clicked() {
                 self.img.sel = None;
             }
-            let label = if self.img.sel.is_some() { "고른 영역 번역" } else { "그림 전체 번역" };
-            if ui.add_enabled(has && !self.img.busy && can_image, egui::Button::new(label)).clicked() {
-                self.img_start(ctx);
-            }
-            if self.img.busy {
-                if ui.button("중지").clicked() {
-                    self.img_cancel.kill();
-                    self.img.busy = false;
-                    self.img.generation += 1;
-                    self.img.message = "중지함".into();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.img.busy {
+                    if ui.button("중지").clicked() {
+                        self.img_cancel.kill();
+                        self.img.busy = false;
+                        self.img.generation += 1;
+                        self.img.message = "중지함".into();
+                    }
+                    ctx.request_repaint_after(Duration::from_millis(200));
+                } else {
+                    let label = if self.img.sel.is_some() { "고른 영역 번역" } else { "그림 전체 번역" };
+                    if theme::primary(ui, has && can_image, label).clicked() {
+                        self.img_start(ctx);
+                    }
                 }
-                ctx.request_repaint_after(Duration::from_millis(200));
-            }
+            });
         });
         if !can_image {
             let name = self.cfg.runner().map(|r| r.name.clone()).unwrap_or_default();
             ui.colored_label(ui.visuals().error_fg_color, format!("{name}(으)로는 이미지를 번역할 수 없습니다. 위쪽 줄에서 Claude나 Codex를 고르세요."));
         }
-        ui.separator();
-        let h = ui.available_height();
-        ui.columns(2, |cols| {
+        let mut pick = false;
+        theme::columns(ui, |cols| {
             // 그림과 영역 고르기
             let ui = &mut cols[0];
+            let size = self.img.pic.as_ref().map(|p| format!("{}×{}", p.width, p.height)).unwrap_or_default();
+            theme::header(ui, "그림", &size, |_| {});
+            let h = ui.available_height();
+            let fill = ui.visuals().faint_bg_color;
+            let (pane, mut inner) = theme::pane(ui, h, fill);
+            let ui = &mut inner;
             match (&self.img.texture, &self.img.pic) {
                 (Some(tex), Some(pic)) => {
-                    let avail = egui::vec2(ui.available_width(), h - 8.0);
+                    let avail = ui.max_rect().size();
                     let (iw, ih) = (pic.width as f32, pic.height as f32);
                     let scale = (avail.x / iw).min(avail.y / ih).min(1.0);
                     let size = egui::vec2(iw * scale, ih * scale);
                     if size.x < 1.0 || size.y < 1.0 {
                         return;
                     }
-                    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::drag());
+                    let rect = egui::Rect::from_center_size(ui.max_rect().center(), size);
+                    let resp = ui.interact(rect, ui.id().with("picture"), egui::Sense::drag());
                     ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                     // 화면 좌표 ↔ 그림 픽셀
                     let to_img = |p: egui::Pos2| egui::pos2(((p.x - rect.min.x) / scale).clamp(0.0, iw), ((p.y - rect.min.y) / scale).clamp(0.0, ih));
@@ -1709,43 +1692,45 @@ impl App {
                     }
                 }
                 _ => {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h - 8.0), egui::Sense::hover());
-                    ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(1.0, ui.visuals().weak_text_color()), egui::StrokeKind::Inside);
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "그림을 고르거나, 끌어 놓거나, Ctrl+V로 붙여 넣으세요\n(png, jpg, bmp, gif, webp)",
-                        egui::FontId::proportional(15.0),
-                        ui.visuals().weak_text_color(),
+                    // 빈 칸은 눌러서 그림을 고를 수도 있다
+                    let resp = ui.interact(pane, ui.id().with("empty"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.hovered() {
+                        ui.painter().rect_stroke(pane, 6.0, ui.visuals().widgets.hovered.bg_stroke, egui::StrokeKind::Inside);
+                    }
+                    pick = resp.clicked();
+                    let color = ui.visuals().weak_text_color();
+                    ui.put(
+                        egui::Rect::from_center_size(pane.center(), egui::vec2(pane.width() - 32.0, 60.0)),
+                        egui::Label::new(egui::RichText::new("눌러서 그림을 고르거나, 끌어 놓거나,\nCtrl+V로 붙여 넣으세요\n(png, jpg, bmp, gif, webp)").color(color)).halign(egui::Align::Center).selectable(false),
                     );
                 }
             }
 
             // 읽은 원문과 번역
             let ui = &mut cols[1];
-            let half = (h - 80.0) / 2.0;
-            ui.label("읽은 원문 (고친 뒤 다시 번역할 수 있습니다)");
-            egui::ScrollArea::vertical().id_salt("img-orig").max_height(half).show(ui, |ui| {
-                ui.add_sized([ui.available_width(), half], egui::TextEdit::multiline(&mut self.img.original).desired_width(f32::INFINITY));
-            });
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!self.img.original.is_empty(), egui::Button::new("원문 복사")).clicked() {
+            // 머리 두 개와 그 사이 간격을 뺀 나머지를 둘이 나눈다
+            let half = (ui.available_height() - 2.0 * theme::CONTROL_H - 3.0 * ui.spacing().item_spacing.y) / 2.0;
+            theme::header(ui, "읽은 원문", "고친 뒤 다시 번역할 수 있습니다", |ui| {
+                if ui.add_enabled(!self.img.original.is_empty(), egui::Button::new("복사")).clicked() {
                     ui.ctx().copy_text(self.img.original.clone());
                 }
-                if ui.add_enabled(!self.img.original.trim().is_empty() && !self.img.busy, egui::Button::new("원문으로 다시 번역")).clicked() {
+                if ui.add_enabled(!self.img.original.trim().is_empty() && !self.img.busy, egui::Button::new("다시 번역")).on_hover_text("고친 원문으로 다시 번역합니다").clicked() {
                     let ctx = ui.ctx().clone();
                     self.img_retranslate(&ctx);
                 }
             });
-            ui.label("번역");
-            egui::ScrollArea::vertical().id_salt("img-tr").max_height(half).show(ui, |ui| {
-                let mut t = self.img.translated.as_str();
-                ui.add_sized([ui.available_width(), half], egui::TextEdit::multiline(&mut t).desired_width(f32::INFINITY));
+            theme::text_pane(ui, "img-orig", half, &mut self.img.original, "그림에서 읽은 글이 여기에 나옵니다");
+            theme::header(ui, "번역", "", |ui| {
+                if ui.add_enabled(!self.img.translated.is_empty(), egui::Button::new("복사")).clicked() {
+                    ui.ctx().copy_text(self.img.translated.clone());
+                }
             });
-            if ui.add_enabled(!self.img.translated.is_empty(), egui::Button::new("번역 복사")).clicked() {
-                ui.ctx().copy_text(self.img.translated.clone());
-            }
+            let mut t = self.img.translated.as_str();
+            theme::text_pane(ui, "img-tr", half, &mut t, "번역이 여기에 나옵니다");
         });
+        if pick {
+            self.img_browse(ctx);
+        }
     }
 }
 
