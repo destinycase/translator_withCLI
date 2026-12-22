@@ -594,11 +594,24 @@ pub fn translate_segments(
     cancel: &Cancel,
     progress: impl Fn(usize, usize) + Sync,
 ) -> Result<Vec<String>> {
-    use std::collections::VecDeque;
-    use std::sync::atomic::AtomicUsize;
     // 띄워 두기는 CLI 하나뿐이라 동시에 쓸 수 없다. 파일 번역은 매번 새로 실행한다
     let mut r = r.clone();
     r.session_cmd.clear();
+    translate_segments_with(base, segments, batch_chars, parallel, cancel, progress, |req, c| translate(&r, req, timeout, c))
+}
+
+/// `translate_segments`의 본체. 한 번 번역하는 일(`run`)을 밖에서 받아, 시험에서는 CLI 없이 돌린다.
+fn translate_segments_with(
+    base: &Request,
+    segments: &[String],
+    batch_chars: usize,
+    parallel: usize,
+    cancel: &Cancel,
+    progress: impl Fn(usize, usize) + Sync,
+    run: impl Fn(&Request, &Cancel) -> Result<String> + Sync,
+) -> Result<Vec<String>> {
+    use std::collections::VecDeque;
+    use std::sync::atomic::AtomicUsize;
     let batch_chars = batch_chars.clamp(300, 6000);
     let mut batches: VecDeque<Vec<usize>> = VecDeque::new();
     let mut cur: Vec<usize> = vec![];
@@ -629,7 +642,7 @@ pub fn translate_segments(
     std::thread::scope(|scope| {
         for w in 0..workers {
             let my = &cancels[w];
-            let (queue, results, first_err, done, progress, cancels, r, finished) = (&queue, &results, &first_err, &done, &progress, &cancels, &r, &finished);
+            let (queue, results, first_err, done, progress, cancels, run, finished) = (&queue, &results, &first_err, &done, &progress, &cancels, &run, &finished);
             scope.spawn(move || {
                 struct Finish<'a>(&'a AtomicUsize);
                 impl Drop for Finish<'_> {
@@ -644,7 +657,7 @@ pub fn translate_segments(
                     return;
                 }
                 let Some(batch) = queue.lock().unwrap().pop_front() else { return };
-                match translate_batch(r, base, segments, &batch, timeout, my) {
+                match translate_batch(base, segments, &batch, my, run) {
                     Ok(ts) => {
                         let mut res = results.lock().unwrap();
                         for (i, t) in batch.iter().zip(ts) {
@@ -686,12 +699,22 @@ pub fn translate_segments(
     results.into_inner().unwrap().into_iter().map(|t| t.ok_or_else(|| anyhow!("번역하지 못한 문단이 있습니다"))).collect()
 }
 
-fn translate_batch(r: &Runner, base: &Request, segments: &[String], batch: &[usize], timeout: Duration, cancel: &Cancel) -> Result<Vec<String>> {
+fn translate_batch(base: &Request, segments: &[String], batch: &[usize], cancel: &Cancel, run: &impl Fn(&Request, &Cancel) -> Result<String>) -> Result<Vec<String>> {
+    // 서버가 잠깐 거절하는 일이 있어 한 번만 다시 해 본다 (긴 글의 조각과 같게)
+    let run = |req: &Request| match run(req, cancel) {
+        Err(e) if !is_limit(&e) && !cancel.is_cancelled() => {
+            if std::env::var_os("TRANSLATOR_DEBUG").is_some() {
+                eprintln!("  [묶음 실패, 한 번 더] {e:#}");
+            }
+            run(req, cancel)
+        }
+        res => res,
+    };
     let clean_seg = |s: &str| s.replace(['⟦', '⟧'], "");
     if batch.len() > 1 {
         let text: Vec<String> = batch.iter().enumerate().map(|(k, &i)| format!("⟦{}⟧ {}", k + 1, clean_seg(&segments[i]))).collect();
         let req = Request { text: text.join("\n"), segmented: true, part: None, context: None, ..base.clone() };
-        let out = translate(r, &req, timeout, cancel)?;
+        let out = run(&req)?;
         if let Some(v) = split_numbered(&out, batch.len()) {
             return Ok(v);
         }
@@ -703,7 +726,7 @@ fn translate_batch(r: &Runner, base: &Request, segments: &[String], batch: &[usi
         .iter()
         .map(|&i| {
             let req = Request { text: clean_seg(&segments[i]), segmented: false, part: None, context: None, ..base.clone() };
-            translate(r, &req, timeout, cancel)
+            run(&req)
         })
         .collect()
 }
@@ -1034,6 +1057,30 @@ mod tests {
         let e = res.unwrap_err();
         assert!(is_limit(&e) && format!("{e:#}").contains("사용 한도"));
         assert_eq!(calls, ["AAAAAAA"]);
+    }
+
+    #[test]
+    fn file_batches_retry_once_but_not_on_limit() {
+        let base = Request { text: String::new(), source_english: None, target_english: "Korean".into(), fallback_english: "English".into(), part: None, context: None, segmented: false, glossary: vec![] };
+        let segs: Vec<String> = (0..90).map(|i| format!("문단 {i}")).collect();
+        // `fails`번째까지 부른 것은 실패한다. 반환: (결과, 부른 수)
+        let go = |fails: usize, limit: bool| {
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            let res = translate_segments_with(&base, &segs, 6000, 1, &Cancel::default(), |_, _| {}, |q, _| {
+                if calls.fetch_add(1, Ordering::SeqCst) < fails {
+                    return Err(if limit { anyhow::Error::new(LimitError("한도".into())) } else { anyhow!("잠깐 거절") });
+                }
+                Ok(q.text.replace("문단", "P"))
+            });
+            (res, calls.into_inner())
+        };
+        let (res, n) = go(1, false);
+        assert_eq!(res.unwrap(), (0..90).map(|i| format!("P {i}")).collect::<Vec<_>>());
+        assert_eq!(n, 4); // 묶음 3개 + 다시 한 번
+        assert_eq!(go(2, false).1, 2);
+        let (res, n) = go(9, true);
+        assert!(is_limit(&res.unwrap_err()));
+        assert_eq!(n, 1);
     }
 
     #[test]

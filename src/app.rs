@@ -105,6 +105,8 @@ pub struct App {
     target: String,
     input: String,
     output: String,
+    /// `output`이 지금 원문의 다 된 번역인지. 나오다 만 글이나 앞 글의 번역이면 거짓
+    output_whole: bool,
     detected: Option<(&'static str, f64)>,
     status: String,
     error: bool,
@@ -226,6 +228,7 @@ impl App {
             target: "auto".into(),
             input: String::new(),
             output: String::new(),
+            output_whole: false,
             detected: None,
             status: "준비됨".into(),
             error: false,
@@ -376,7 +379,7 @@ impl App {
     fn start_translate(&mut self, ctx: &egui::Context, force: bool) {
         let text = self.input.trim().to_string();
         if text.is_empty() {
-            self.output.clear();
+            self.clear_result();
             return;
         }
         self.detect_now();
@@ -391,6 +394,7 @@ impl App {
             self.chunk_cache.clear();
         }
         self.last_key = key;
+        self.output_whole = false;
         self.cancel.kill();
         self.cancel = Cancel::default();
         self.generation += 1;
@@ -442,6 +446,18 @@ impl App {
             let _ = tx.send((generation, Msg::Done(r, t.elapsed())));
             ctx.request_repaint();
         });
+    }
+
+    /// 원문이 비었을 때: 하던 번역을 끊고 번역 칸도 비운다
+    fn clear_result(&mut self) {
+        if self.busy {
+            self.stop();
+        }
+        self.output.clear();
+        self.output_whole = false;
+        self.detected = None;
+        self.last_key.clear();
+        self.last_edit = None;
     }
 
     fn stop(&mut self) {
@@ -509,6 +525,7 @@ impl App {
                         self.history.add(e, self.cfg.history_max);
                     }
                     self.output = t;
+                    self.output_whole = true;
                     self.error = false;
                     self.status = match parts {
                         Some((_, n)) => format!("완료 · {}조각 · {:.1}초", n, took.as_secs_f32()),
@@ -586,7 +603,8 @@ impl App {
                 let (s, t) = self.langs();
                 self.source = t;
                 self.target = s.unwrap_or_else(|| "auto".into());
-                if !self.output.is_empty() {
+                // 번역 중이거나 도중에 멈췄으면 언어만 바꾼다(나오다 만 번역이 원문을 대신하지 않게)
+                if self.output_whole && !self.output.is_empty() {
                     self.input = std::mem::take(&mut self.output);
                 }
                 changed = true;
@@ -729,9 +747,14 @@ impl App {
             self.side = None;
         }
         if let Some(i) = load {
+            if self.busy {
+                // 하던 번역이 불러온 글을 덮지 않게 끊는다
+                self.stop();
+            }
             let e = self.history.entries[i].clone();
             self.input = e.input;
             self.output = e.output;
+            self.output_whole = true;
             self.detect_now();
             self.target = e.target;
             self.last_edit = None;
@@ -1517,9 +1540,7 @@ impl App {
                 theme::header(ui, "원문", &format!("{}자", self.input.chars().count()), |ui| {
                     if ui.add_enabled(!self.input.is_empty(), egui::Button::new("지우기")).clicked() {
                         self.input.clear();
-                        self.output.clear();
-                        self.detected = None;
-                        self.last_key.clear();
+                        self.clear_result();
                     }
                     // 칸이 좁으면 이름을 줄이고, 아주 좁으면 뺀다(Ctrl+V로 넣을 수 있다)
                     let paste = if width < 320.0 { "붙여넣기" } else { "붙여넣고 번역" };
@@ -1539,9 +1560,7 @@ impl App {
                 if r.changed() {
                     self.last_edit = Some(Instant::now());
                     if self.input.trim().is_empty() {
-                        self.output.clear();
-                        self.detected = None;
-                        self.last_key.clear();
+                        self.clear_result();
                     }
                 }
 
