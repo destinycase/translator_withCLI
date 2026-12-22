@@ -30,7 +30,7 @@ pub struct Runner {
     pub note: String,
     /// 한 번 띄워 두고 번역마다 한 줄(stream-json)씩 보낼 명령. 비어 있으면 번역마다 `cmd`를 새로 실행한다.
     pub session_cmd: Vec<String>,
-    /// 띄워 두기의 주고받는 형식: ""(Antigravity, 여러 번 다시 씀) 또는 "claude"(한 번 쓰고 새로 띄움, 나오는 대로 받음)
+    /// 띄워 두기의 주고받는 형식: ""(Antigravity, 여러 번 다시 씀) "claude", "codex"(한 번 쓰고 새로 띄움)
     pub session_format: String,
     /// 이미지 번역 명령. 비어 있으면 이 CLI로는 이미지를 번역하지 않는다. `{image}`는 이미지 파일 경로
     pub image_cmd: Vec<String>,
@@ -129,7 +129,7 @@ pub struct Config {
 static SAVE_BLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LOAD_WARNING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-pub const CONFIG_VERSION: u32 = 9;
+pub const CONFIG_VERSION: u32 = 10;
 
 /// Antigravity가 번역 중에 명령 실행·파일 읽고 쓰기·MCP·웹 도구를 쓰지 못하게 하는 이번 실행만의 설정.
 /// (`--mode plan`, `--sandbox`로는 막히지 않았다. 사용자의 agy 설정 파일에는 저장되지 않는다.)
@@ -141,6 +141,13 @@ fn agy_cmd_v6() -> Vec<String> {
 }
 fn agy_session_v6() -> Vec<String> {
     s(&["agy", "{model_args}", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "-p="])
+}
+
+fn codex_cmd() -> Vec<String> {
+    s(&[
+        "codex", "exec", "{model_args}", "{effort_args}", "--skip-git-repo-check",
+        "--ephemeral", "-s", "read-only", "--color", "never", "-o", "{last}", "-",
+    ])
 }
 
 fn claude_cmd() -> Vec<String> {
@@ -204,10 +211,10 @@ impl Default for Config {
         let codex = Runner {
             id: "codex".into(),
             name: "Codex".into(),
-            cmd: s(&[
-                "codex", "exec", "{model_args}", "{effort_args}", "--skip-git-repo-check",
-                "--ephemeral", "-s", "read-only", "--color", "never", "-o", "{last}", "-",
-            ]),
+            cmd: codex_cmd(),
+            // 모델·추론 수준·읽기 전용은 session.rs가 메시지로 준다
+            session_cmd: s(&["codex", "app-server"]),
+            session_format: "codex".into(),
             stdin: true,
             output: "last".into(),
             model: "gpt-5.6-luna".into(),
@@ -408,6 +415,15 @@ impl Config {
                 }
             }
         }
+        // 판 10: Codex도 띄워 두고 번역(app-server). 기본 명령을 그대로 쓰던 경우만 채운다
+        if self.config_version < 10 {
+            if let Some(r) = self.runners.iter_mut().find(|r| r.id == "codex") {
+                if r.cmd == codex_cmd() && r.session_cmd.is_empty() {
+                    r.session_cmd = s(&["codex", "app-server"]);
+                    r.session_format = "codex".into();
+                }
+            }
+        }
         self.config_version = CONFIG_VERSION;
     }
 
@@ -546,6 +562,21 @@ mod tests {
         // 띄워 두기도 도구 없이
         let i = claude_session_cmd().iter().position(|a| a == "--tools").unwrap();
         assert_eq!(claude_session_cmd()[i + 1], "");
+    }
+
+    #[test]
+    fn migrate_v10_fills_codex_session_only_for_default_cmd() {
+        let mut c = Config::default();
+        c.config_version = 9;
+        c.runners[1].session_cmd.clear();
+        c.runners[1].session_format.clear();
+        let mut custom = c.clone();
+        custom.runners[1].cmd.push("--mine".into());
+        c.migrate();
+        custom.migrate();
+        assert_eq!(c.runners[1].session_format, "codex");
+        assert!(!c.runners[1].session_cmd.is_empty());
+        assert!(custom.runners[1].session_cmd.is_empty());
     }
 
     #[test]

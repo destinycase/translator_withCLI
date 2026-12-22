@@ -33,7 +33,7 @@
 | 언어 인식 (`src/lang.rs`) | 지원 언어 목록, 자동 감지, 대상 언어 결정 | 언어를 더하면 `Cargo.toml`의 `lingua` 기능 목록도 더한다 |
 | 실행기 (`src/runner.rs`) | 요청문, 자리 채우기, 프로세스 실행·취소·시간 제한, 결과 정리, 모델 목록 받기 | `cargo test`와 CLI 셋 모두 `--once`로 실제 번역 |
 | 단축키 (`src/hotkey.rs`) | `Ctrl+C` 두 번 감지(키 상태를 15ms마다 살핀다. 훅을 걸지 않아 다른 프로그램의 `Ctrl+C`를 막지 않는다) | 다른 프로그램에서 두 번 눌러 번역되는지 |
-| 띄워 두기 (`src/session.rs`) | 미리 띄워 둔 CLI 하나(Claude, Antigravity), 나오는 대로 받기, 미리 띄우기·새로 띄우기·끝내기 | `TRANSLATOR_DEBUG=1`로 `--once` |
+| 띄워 두기 (`src/session.rs`) | 미리 띄워 둔 CLI 하나(Claude, Codex, Antigravity), 나오는 대로 받기, 미리 띄우기·새로 띄우기·끝내기 | `TRANSLATOR_DEBUG=1`로 `--once` |
 | 하나만 실행 (`src/single.rs`) | 이름 붙은 뮤텍스·이벤트로 둘째 실행을 막고 첫 창을 부름 | 두 번 실행 |
 | 파일 번역 (`src/doc.rs`) | docx·pptx·pdf에서 번역할 문단 꺼내기, 번역한 글로 새 파일 쓰기, 기본 저장 경로. 병렬 번역은 `runner::translate_segments` | `cargo test`(docx·pptx 왕복, PDF 문단 잇기), `--file` |
 | 자동 실행 (`src/autostart.rs`) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`의 `translator_withCLI` 값 쓰기·지우기. 값은 `"<exe>" --hidden`. 시작할 때 적힌 exe가 없어졌을 때만 지금 exe로 고친다 | 설정 창에서 켜고 끄기, `--hidden` 실행 |
@@ -79,7 +79,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 
 | 항목 | 뜻 |
 | --- | --- |
-| `config_version` | 설정 판 번호. 기본값에 항목을 더하거나 바꾸면 올립니다. 파일의 번호가 낮으면 프로그램이 `Config::migrate`의 단계대로 고치고, 고치기 전의 파일을 `config.json.before-v<번호>.bak`으로 남긴 뒤 다시 씁니다. 판 3: Claude 모델이 예전 기본값 `claude-haiku-5-5`이면 `claude-sonnet-5-5`로. 판 4: `hotkey` 항목을 없앰(읽을 때 무시, 다시 쓸 때 빠짐), `chunk_chars`를 더함. 판 5: `chunk_context_chars`를 더함. 판 6: 예전 기본 agy 명령이면 `session_cmd`를 채움. 판 7: 예전 기본 agy 명령·`session_cmd`에 `--settings AGY_DENY`(도구 거부 규칙)를 더함. 판 8: 비어 있는 claude·codex의 `image_cmd`를 채움. 판 9: 예전 기본 claude 명령이면 `session_cmd`·`session_format`을 채움. 설정 파일이 **없을 때만** 처음 실행으로 보고 기본값을 저장합니다. 읽지 못하거나(잠김, UTF-8 아님) 형식이 틀리면 원본은 그대로 두고 `config.json.broken-<시각>.bak` 사본을 남긴 뒤, 기본값으로 시작하되 그 실행 동안 저장을 막고(`SAVE_BLOCKED`) 화면에 알립니다. 저장은 `.part`에 쓴 뒤 바꿔 넣습니다 |
+| `config_version` | 설정 판 번호. 기본값에 항목을 더하거나 바꾸면 올립니다. 파일의 번호가 낮으면 프로그램이 `Config::migrate`의 단계대로 고치고, 고치기 전의 파일을 `config.json.before-v<번호>.bak`으로 남긴 뒤 다시 씁니다. 판 3: Claude 모델이 예전 기본값 `claude-haiku-5-5`이면 `claude-sonnet-5-5`로. 판 4: `hotkey` 항목을 없앰(읽을 때 무시, 다시 쓸 때 빠짐), `chunk_chars`를 더함. 판 5: `chunk_context_chars`를 더함. 판 6: 예전 기본 agy 명령이면 `session_cmd`를 채움. 판 7: 예전 기본 agy 명령·`session_cmd`에 `--settings AGY_DENY`(도구 거부 규칙)를 더함. 판 8: 비어 있는 claude·codex의 `image_cmd`를 채움. 판 9: 예전 기본 claude 명령이면 `session_cmd`·`session_format`을 채움. 판 10: 예전 기본 codex 명령이면 같은 두 항목을 채움. 설정 파일이 **없을 때만** 처음 실행으로 보고 기본값을 저장합니다. 읽지 못하거나(잠김, UTF-8 아님) 형식이 틀리면 원본은 그대로 두고 `config.json.broken-<시각>.bak` 사본을 남긴 뒤, 기본값으로 시작하되 그 실행 동안 저장을 막고(`SAVE_BLOCKED`) 화면에 알립니다. 저장은 `.part`에 쓴 뒤 바꿔 넣습니다 |
 | `active_runner` | 고른 CLI의 `id` |
 | `close_to_tray` | 창을 닫으면 트레이로 숨김 |
 | `history_max` | 남길 번역 기록 수(0이면 남기지 않음) |
@@ -108,8 +108,8 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 | `effort`, `effort_args`, `efforts`, `efforts_by_model` | 추론 수준. 고른 값, 옵션, 고를 수 있는 값, 모델별 값. 고를 값이 없으면(Antigravity) 옵션을 뺍니다 |
 | `env` | 실행할 때 더할 환경 변수 |
 | `note` | 사람이 읽는 메모 |
-| `session_cmd` | 띄워 두기 명령(stream-json). 비어 있으면 번역마다 `cmd`를 새로 실행. 기본은 Claude와 Antigravity |
-| `session_format` | 띄워 두기의 주고받는 형식. `claude`면 한 번 쓰고 새로 띄우며 나오는 대로 받음, 비면 Antigravity 형식 |
+| `session_cmd` | 띄워 두기 명령(stream-json). 비어 있으면 번역마다 `cmd`를 새로 실행. 기본은 세 CLI 모두 |
+| `session_format` | 띄워 두기의 주고받는 형식. `claude`면 한 번 쓰고 새로 띄우며 나오는 대로 받음, `codex`면 `codex app-server`와 JSON-RPC로 주고받으며 한 번 쓰고 새로 띄움, 비면 Antigravity 형식 |
 
 ### 창 상태 저장
 
@@ -127,7 +127,9 @@ eframe의 저장 기능(`persistence`)으로 창 위치·크기, egui 메모리(
 
 **Claude**(`session_format` = `claude`): 보통 명령과 같은 권한(`--tools ""`)에 `--input-format stream-json --include-partial-messages`를 더해 미리 띄워 둡니다. 번역할 때 `{"type":"user",...}` 한 줄을 보내고, `text_delta`를 이어 붙여 나오는 대로 화면에 넘기고, `result` 줄의 글을 결과로 씁니다. 한 번 쓰면 끝내고(취소·실패 포함) 바로 새로 띄우므로 대화가 쌓이지 않습니다. 긴 글을 동시에 번역하면 첫 조각이 띄워 둔 것을 쓰고 나머지는 그때 새로 띄웁니다.
 
-**Antigravity**: CLI 설정에 `session_cmd`가 있으면 그 명령을 한 번 띄워 두고, 번역마다 표준 입력으로 `{"event":"user","message":{"content":"<요청문>"}}` 한 줄을 보낸 뒤 `{"event":"result",...}` 줄의 `response`를 결과로 씁니다. agy는 실행마다 로그인 확인·모델 목록 받기에 약 4초를 쓰므로 이것을 없애려는 것입니다.
+**Codex**(`session_format` = `codex`): `codex exec`는 답이 끝나야 글을 주므로 `codex app-server`를 씁니다. 띄울 때 `initialize`와 `thread/start`(보통 명령과 같게 `sandbox: read-only`, `ephemeral`, 승인은 `never`)까지 보내 두고, 번역할 때 `turn/start`로 글을 보냅니다. `item/agentMessage/delta`를 이어 붙여 보이고 마지막 `agentMessage`를 결과로 씁니다. 모델·추론 수준은 명령이 아니라 메시지로 줍니다. 15초 안에 대화가 열리지 않으면 보통 방식으로 넘어갑니다. app-server 여럿이 함께 보내면 서버가 429로 거절해 25초 넘게 기다렸다 다시 하므로, 긴 글을 동시에 번역할 때는 첫 조각만 이 방식으로 하고 나머지는 `codex exec`로 합니다(`one_at_a_time`).
+
+**Antigravity**: 나오는 글은 `step_update` 줄의 `text_delta`로 받습니다. CLI 설정에 `session_cmd`가 있으면 그 명령을 한 번 띄워 두고, 번역마다 표준 입력으로 `{"event":"user","message":{"content":"<요청문>"}}` 한 줄을 보낸 뒤 `{"event":"result",...}` 줄의 `response`를 결과로 씁니다. agy는 실행마다 로그인 확인·모델 목록 받기에 약 4초를 쓰므로 이것을 없애려는 것입니다.
 
 - 미리 띄우기: 화면이 1초에 한 번, 고른 CLI에 맞는 것이 없으면 띄웁니다. 번역 중(`BUSY`)에는 띄우지 않습니다. 모델을 바꾸면 명령이 달라지므로 새로 띄웁니다.
 - 도구 막기: `--settings AGY_DENY`의 거부 규칙(`command(*)`, `write_file(*)`, `read_file(*)`, `mcp(*)`, `read_url(*)`, `execute_url(*)`, `download_url(*)`). 이번 실행에만 적용되고 agy 설정 파일에 저장되지 않습니다. 시험: 이 규칙으로 파일 만들기·셸 명령·파일 읽기가 모두 거부되고 번역은 됩니다.
@@ -168,7 +170,9 @@ eframe의 저장 기능(`persistence`)으로 창 위치·크기, egui 메모리(
 - 트레이로 숨긴 동안에는 화면이 다시 그려지지 않습니다. `Ctrl+C` 두 번·트레이 처리기가 창을 먼저 띄운 뒤 신호를 보냅니다.
 - 파일 번역: 한 문단 안의 글자 모양이 여러 가지면 첫 모양으로 통일됩니다. 문단 안의 줄바꿈·탭 자리는 번역 뒤 사라질 수 있습니다. PDF는 글만 남고, 표는 칸마다 문단이 됩니다. 차트·SmartArt·도형 안 WordArt의 글은 번역하지 않습니다. 옛 형식(.doc, .ppt)은 받지 않습니다.
 - 긴 글을 동시에 번역하면 앞 조각의 번역을 참고하지 못해 조각마다 용어·말투가 조금 다를 수 있습니다. 차례로 번역해도 앞 조각의 끝부분만 넘기므로, 훨씬 앞에서 정한 용어는 이어지지 않을 수 있습니다.
-- 나오는 대로 보여 주기는 Claude만 됩니다. 창이 숨어 있으면 화면을 그리지 않아 미리 띄우기도 돌지 않으므로, 20분 넘게 쉬면 첫 번역은 새로 띄웁니다.
+- Codex는 짧은 동안 요청이 몰리면 서버가 429로 거절해 가끔 한 조각이 30~50초 늦습니다. `codex exec`만 쓰던 때도 같았습니다.
+- `codex app-server`의 주고받는 형식은 Codex가 업데이트되면 바뀔 수 있습니다. 맞지 않으면 보통 방식으로 넘어갑니다.
+- 창이 숨어 있으면 화면을 그리지 않아 미리 띄우기도 돌지 않으므로, 20분 넘게 쉬면 첫 번역은 새로 띄웁니다.
 - 자동 번역이 켜져 있으면 긴 글을 고칠 때마다 처음부터 다시 번역합니다.
 - 실행 파일이 약 43MB입니다(언어 인식 모델 포함).
 - 업데이트 노트를 띄우는 화면이 아직 없습니다.

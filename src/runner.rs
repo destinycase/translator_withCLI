@@ -401,13 +401,15 @@ pub fn translate_long(
         let n = g.iter().filter(|x| x.1).count();
         progress(n, total, &joined_so_far(&chunks, &g));
     };
+    // 띄워 두기를 하나만 써야 하는 CLI면, 화면에 먼저 보이는 첫 조각만 띄워 둔 것으로 하고 나머지는 보통 방식으로 한다
+    let plain = (workers > 1 && crate::session::one_at_a_time(r)).then(|| Runner { session_cmd: vec![], ..r.clone() });
     let next = AtomicUsize::new(0);
     let running = AtomicUsize::new(workers);
     let first_err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
     let cancels: Vec<Cancel> = (0..workers).map(|_| Cancel::default()).collect();
     std::thread::scope(|scope| {
         for my in &cancels {
-            let (work, chunks, got, update, next, running, first_err, cancels) = (&work, &chunks, &got, &update, &next, &running, &first_err, &cancels);
+            let (work, chunks, got, update, next, running, first_err, cancels, plain) = (&work, &chunks, &got, &update, &next, &running, &first_err, &cancels, &plain);
             scope.spawn(move || {
                 struct Finish<'a>(&'a AtomicUsize);
                 impl Drop for Finish<'_> {
@@ -429,6 +431,7 @@ pub fn translate_long(
                         (tail_chars(&chunks[p], context_chars), tr)
                     });
                     let part = Request { text: chunks[i].trim().to_string(), part: Some((k + 1, total)), context, ..req.clone() };
+                    let r = plain.as_ref().filter(|_| k > 0).unwrap_or(r);
                     match translate_partial(r, &part, timeout, my, &mut |t| update(i, clean(t), false)) {
                         Ok(t) => update(i, t, true),
                         Err(e) => {
