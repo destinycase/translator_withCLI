@@ -29,12 +29,13 @@
 | 구성 요소 | 책임 | 바꿀 때 확인할 것 |
 | --- | --- | --- |
 | 화면 (`src/app.rs`) | 창, 언어·CLI 선택, 자동 번역 대기, 긴 글 진행 표시, 옆 패널(용어집·기록·설정), 한글 글꼴(시스템의 맑은 고딕) 넣기 | 화면을 띄워 직접 입력·클립보드 번역·설정 저장 |
-| 화면 모양 (`src/theme.rs`) | 색·여백·크기(밝은·어두운 테마), 테두리 칸 `pane`·`text_pane`, 칸의 머리 `header`, 중요한 단추 `primary`(화면마다 하나), 옆 패널 `side_panel`. 새 화면 요소도 이것을 써서 모양을 맞춘다 | 두 테마와 가장 작은 창에서 띄워 본다. `TRANSLATOR_THEME=dark`면 Windows 설정과 상관없이 어두운 테마 |
+| 화면 모양 (`src/theme.rs`) | 색·여백·크기(밝은·어두운 테마), 테두리 칸 `pane`·`text_pane`, 칸의 머리 `header`, 중요한 단추 `primary`(화면마다 하나), 옆 패널 `side_panel`. 새 화면 요소도 이것을 써서 모양을 맞춘다 | 두 테마(설정의 테마)와 가장 작은 창에서 띄워 본다 |
 | 설정 (`src/config.rs`) | 설정 파일 형식, 기본 CLI 묶음, 읽기·저장, 빠진 기본 CLI 채우기 | 기본값을 바꾸면 `CONFIG_VERSION`을 올리고, 기존 설정 파일이 그대로 열리는지 |
 | 언어 인식 (`src/lang.rs`) | 지원 언어 목록, 자동 감지, 대상 언어 결정 | 언어를 더하면 `Cargo.toml`의 `lingua` 기능 목록도 더한다 |
 | 실행기 (`src/runner.rs`) | 요청문, 자리 채우기, 프로세스 실행·취소·시간 제한, 결과 정리, 모델 목록 받기 | `cargo test`와 CLI 셋 모두 `--once`로 실제 번역 |
 | 단축키 (`src/hotkey.rs`) | `Ctrl+C` 두 번 감지(키 상태를 15ms마다 살핀다. 훅을 걸지 않아 다른 프로그램의 `Ctrl+C`를 막지 않는다) | 다른 프로그램에서 두 번 눌러 번역되는지 |
 | 용어집 (`src/glossary.rs`) | `원문 = 번역` 줄 읽기, 패널에서 고칠 목록과 저장할 글 사이 바꾸기, 요청문에 넣을 부분 만들기(합쳐 2,000자까지는 모두, 넘으면 글에 나오는 것만) | `cargo test`, 용어집을 넣은 `--once` |
+| 용어집 CSV (`src/glossary_csv.rs`) | 내보내기(BOM 있는 UTF-8), 가져오기: 인코딩(UTF-8·UTF-16·Windows 기본 코드 페이지)과 구분 글자(쉼표·탭·`;`) 알아내기, 줄마다 검사해 걸러내기, 지금 용어집과 견주기·합치기 | `cargo test`, 화면에서 가져오기 |
 | 띄워 두기 (`src/session.rs`) | 미리 띄워 둔 CLI 하나(Claude, Codex, Antigravity), 나오는 대로 받기, 미리 띄우기·새로 띄우기·끝내기 | `TRANSLATOR_DEBUG=1`로 `--once` |
 | 하나만 실행 (`src/single.rs`) | 이름 붙은 뮤텍스·이벤트로 둘째 실행을 막고 첫 창을 부름 | 두 번 실행 |
 | 파일 번역 (`src/doc.rs`) | docx·pptx·pdf에서 번역할 문단 꺼내기, 번역한 글로 새 파일 쓰기, 기본 저장 경로. 병렬 번역은 `runner::translate_segments` | `cargo test`(docx·pptx 왕복, PDF 문단 잇기), `--file` |
@@ -91,6 +92,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 | `chunk_context_chars` | 다음 조각에 함께 보낼 앞 조각 끝부분의 길이(원문·번역 각각, 기본 500, 0이면 보내지 않음) |
 | `chunk_parallel` | 긴 글에서 동시에 번역할 조각 수(기본 3, 1~8. 1이면 차례로) |
 | `glossary` | 용어집. 한 줄에 하나씩 `원문 = 번역`. 기본은 빈 글이라 판 번호를 올리지 않았다 |
+| `theme` | 테마. `system`(기본), `light`, `dark`. 모르는 값이면 `system`처럼 다룬다 |
 | `file_parallel` | 파일 번역에서 동시에 돌릴 CLI 수(기본 3, 1~8) |
 | `file_out_dir` | 파일 번역 결과의 기본 저장 폴더. 비면 원본 파일이 있는 폴더 |
 | `double_copy`, `double_copy_ms` | `Ctrl+C` 두 번 사용과 간격 |

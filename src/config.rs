@@ -125,6 +125,8 @@ pub struct Config {
     pub file_out_dir: String,
     /// 용어집. 한 줄에 하나씩 `원문 = 번역`
     pub glossary: String,
+    /// 화면 테마: system(Windows 설정을 따름), light, dark
+    pub theme: String,
 }
 
 /// 설정 파일을 읽지 못한 실행에서는 저장하지 않는다
@@ -272,6 +274,7 @@ impl Default for Config {
             file_parallel: 3,
             file_out_dir: String::new(),
             glossary: String::new(),
+            theme: "system".into(),
             double_copy: true,
             double_copy_ms: 500,
             timeout_secs: 90,

@@ -41,6 +41,8 @@ CLI 번역기를 개선하거나 문제를 이야기할 때 같은 대상을 같
 | 긴 글 동시 번역 | 나눈 조각을 여러 개 함께 번역하는 것. 1이면 차례로 (`chunk_parallel`) |
 | 조각 | 긴 글을 나눈 한 부분. 요청문에 "전체 n개 중 i번째"를 적어 보낸다 |
 | 용어집 | 사용자가 `원문 = 번역`으로 적어 둔 짝들. 요청문의 `<glossary>`로 보낸다 (설정 `glossary`, `src/glossary.rs`). 이 문서(공통 이름 모음)와는 다르다 |
+| 걸러낸 줄 | 용어집 CSV를 가져올 때 양식이 맞지 않거나 중복이라 쓰지 않은 줄 (`src/glossary_csv.rs`의 `Issue`) |
+| 테마 | 화면의 밝기 (설정 `theme`: `system`, `light`, `dark`) |
 | 조각 다시 쓰기 | 끝난 조각의 번역을 메모리에 기억해 두고, 같은 조각은 다시 번역하지 않는 것 (`ChunkCache`) |
 | 조각 사이 문맥 | 조각에 참고로 함께 보내는 앞 조각의 끝부분(원문 `<prev_src>`, 차례로 번역할 때는 번역 `<prev_translation>`도). 다시 번역하지 않는다 (`chunk_context_chars`, `tail_chars`) |
 | Ctrl+C 두 번 | 짧은 간격으로 `Ctrl+C`를 두 번 누르면 클립보드 번역 (`double_copy`) |

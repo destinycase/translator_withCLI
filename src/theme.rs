@@ -14,10 +14,6 @@ const PANE_PAD: f32 = 8.0;
 const ACCENT: Color32 = Color32::from_rgb(15, 118, 110);
 
 pub fn apply(ctx: &egui::Context) {
-    // 시험용: Windows 설정을 바꾸지 않고 어두운 테마를 본다
-    if std::env::var("TRANSLATOR_THEME").is_ok_and(|v| v == "dark") {
-        ctx.set_theme(Theme::Dark);
-    }
     ctx.all_styles_mut(|s| {
         // 스크롤이 생기면 스크롤 바를 늘 보이게 한다(마우스를 올려야 나타나는 얇은 막대 대신)
         s.spacing.scroll = egui::style::ScrollStyle::solid();
@@ -74,9 +70,43 @@ pub fn apply(ctx: &egui::Context) {
         v.widgets.hovered.bg_stroke = Stroke::new(1.0, light);
         v.widgets.active.bg_stroke = Stroke::new(1.0, light);
         v.widgets.open.bg_stroke = Stroke::new(1.0, light);
+        v.error_fg_color = Color32::from_rgb(255, 128, 122);
         v.selection.bg_fill = Color32::from_rgb(20, 83, 78);
         v.selection.stroke = Stroke::new(1.0, Color32::from_rgb(205, 240, 235));
     });
+}
+
+/// 고를 수 있는 테마 (설정 값, 화면 이름)
+pub const THEMES: [(&str, &str); 3] = [("system", "Windows 설정 따름"), ("light", "밝게"), ("dark", "어둡게")];
+
+/// 테마를 바꾼다. 창의 제목 줄도 함께 바꾼다. 모르는 값이면 Windows 설정을 따른다
+pub fn set(ctx: &egui::Context, name: &str) {
+    let (pref, title) = match name {
+        "light" => (egui::ThemePreference::Light, egui::SystemTheme::Light),
+        "dark" => (egui::ThemePreference::Dark, egui::SystemTheme::Dark),
+        _ => (egui::ThemePreference::System, egui::SystemTheme::SystemDefault),
+    };
+    ctx.set_theme(pref);
+    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(title));
+}
+
+/// 양쪽 화살표 단추. 글꼴의 ⇄는 세로 가운데에 오지 않아 직접 그린다
+pub fn swap_button(ui: &mut egui::Ui, hint: &str) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(36.0, CONTROL_H), egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), hint));
+    let v = ui.style().interact(&r);
+    ui.painter().rect(rect, v.corner_radius, v.weak_bg_fill, v.bg_stroke, StrokeKind::Inside);
+    let line = Stroke::new(1.4, v.fg_stroke.color);
+    let c = rect.center();
+    // 위는 오른쪽, 아래는 왼쪽 화살표
+    for side in [1.0, -1.0] {
+        let at = |x: f32, y: f32| egui::pos2(c.x + side * x, c.y - side * y);
+        let tip = at(7.0, 3.5);
+        ui.painter().line_segment([at(-7.0, 3.5), tip], line);
+        ui.painter().line_segment([at(3.5, 6.5), tip], line);
+        ui.painter().line_segment([at(3.5, 0.5), tip], line);
+    }
+    r.on_hover_text(hint)
 }
 
 /// 위·아래 줄과 옆 패널의 틀
@@ -141,6 +171,26 @@ pub fn primary(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
         egui::Button::new(text)
     };
     ui.add_enabled(enabled, button)
+}
+
+/// 켜고 끄는 네모 칸. 꺼졌을 때도 빈 네모로 보이게 한다
+pub fn check(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().icon_width = 16.0;
+        let on_now = *on;
+        let v = ui.visuals_mut();
+        let empty = v.extreme_bg_color;
+        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+            w.corner_radius = CornerRadius::same(3);
+            w.bg_fill = empty;
+            w.fg_stroke.width = 2.0;
+            if on_now {
+                w.bg_stroke = Stroke::new(1.5, ACCENT);
+            }
+        }
+        ui.checkbox(on, label)
+    })
+    .inner
 }
 
 /// 한 줄 입력 칸. 단추와 높이가 같다

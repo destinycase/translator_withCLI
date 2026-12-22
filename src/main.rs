@@ -5,6 +5,7 @@ mod autostart;
 mod config;
 mod doc;
 mod glossary;
+mod glossary_csv;
 mod history;
 mod hotkey;
 mod lang;

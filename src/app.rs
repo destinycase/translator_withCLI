@@ -86,6 +86,15 @@ enum Side {
     Settings,
 }
 
+/// 용어집 가져오기에서 고른 것
+#[derive(PartialEq)]
+enum ImportChoice {
+    Wait,
+    Merge,
+    Replace,
+    Cancel,
+}
+
 type ModelsResult = (String, anyhow::Result<(Vec<String>, BTreeMap<String, Vec<String>>)>);
 
 pub struct App {
@@ -117,6 +126,8 @@ pub struct App {
     side: Option<Side>,
     /// 용어집 패널에서 고치는 줄들. 바뀌면 바로 설정의 글로 옮긴다
     glossary_rows: crate::glossary::Terms,
+    /// 검사는 마쳤고 아직 적용하지 않은 CSV 파일
+    glossary_import: Option<crate::glossary_csv::Import>,
     /// 새로 더할 줄
     glossary_new: (String, String),
     glossary_query: String,
@@ -207,6 +218,7 @@ impl App {
         history.prune_older_than(cfg.history_days, chrono::Local::now().naive_local());
 
         let glossary_rows = crate::glossary::rows(&cfg.glossary);
+        theme::set(&cc.egui_ctx, &cfg.theme);
         let mut app = Self {
             cfg,
             detector: Arc::new(Detector::new()),
@@ -233,6 +245,7 @@ impl App {
             double_copy,
             side: cc.storage.and_then(|s| eframe::get_value(s, "side")).unwrap_or(None),
             glossary_rows,
+            glossary_import: None,
             glossary_new: Default::default(),
             glossary_query: String::new(),
             glossary_as_text: false,
@@ -569,7 +582,7 @@ impl App {
                 None => "자동 감지".to_string(),
             };
             changed |= Self::lang_combo(ui, "src", &mut self.source, auto_src);
-            if ui.button("⇄").on_hover_text("원문과 번역 언어 바꾸기").clicked() {
+            if theme::swap_button(ui, "원문과 번역 언어 바꾸기").clicked() {
                 let (s, t) = self.langs();
                 self.source = t;
                 self.target = s.unwrap_or_else(|| "auto".into());
@@ -762,13 +775,26 @@ impl App {
                 });
                 changed
             };
+            theme::section(ui, "화면", |ui| {
+                theme::row(ui, "테마", |ui| {
+                    let now = theme::THEMES.iter().find(|t| t.0 == self.cfg.theme).unwrap_or(&theme::THEMES[0]).1;
+                    egui::ComboBox::from_id_salt("theme").selected_text(now).width(150.0).show_ui(ui, |ui| {
+                        for (id, label) in theme::THEMES {
+                            if ui.selectable_value(&mut self.cfg.theme, id.to_string(), label).changed() {
+                                theme::set(ui.ctx(), id);
+                                save = true;
+                            }
+                        }
+                    });
+                });
+            });
             theme::section(ui, "언어", |ui| {
                 theme::row(ui, "주 언어", |ui| save |= pick_lang(ui, "pl", &mut self.cfg.primary_lang));
                 theme::row(ui, "보조 언어", |ui| save |= pick_lang(ui, "sl", &mut self.cfg.secondary_lang));
                 theme::note(ui, "주 언어로 쓴 글은 보조 언어로, 그 밖의 글은 주 언어로 번역합니다.");
             });
             theme::section(ui, "번역 시작", |ui| {
-                if ui.checkbox(&mut self.cfg.double_copy, "Ctrl+C 두 번으로 클립보드 글 번역").changed() {
+                if theme::check(ui, &mut self.cfg.double_copy, "Ctrl+C 두 번으로 클립보드 글 번역").changed() {
                     self.double_copy.enabled.store(self.cfg.double_copy, Ordering::Relaxed);
                     save = true;
                 }
@@ -776,7 +802,7 @@ impl App {
                     self.double_copy.window_ms.store(self.cfg.double_copy_ms, Ordering::Relaxed);
                     save = true;
                 }
-                save |= ui.checkbox(&mut self.cfg.auto_translate, "입력 중 자동 번역").on_hover_text("입력이 멈추면 번역합니다").changed();
+                save |= theme::check(ui, &mut self.cfg.auto_translate, "입력 중 자동 번역").on_hover_text("입력이 멈추면 번역합니다").changed();
                 save |= num(ui, "기다리는 시간(ms)", egui::DragValue::new(&mut self.cfg.debounce_ms).range(200..=3000), "입력이 멈춘 뒤 이만큼 기다렸다가 번역합니다");
                 save |= num(ui, "시간 제한(초, 조각마다)", egui::DragValue::new(&mut self.cfg.timeout_secs).range(10..=600), "");
             });
@@ -835,13 +861,13 @@ impl App {
                 );
             });
             theme::section(ui, "프로그램", |ui| {
-                if ui.checkbox(&mut self.autostart, "Windows 시작 때 자동 실행").on_hover_text("이 PC에 로그인하면 창 없이 트레이에서 시작합니다").changed() {
+                if theme::check(ui, &mut self.autostart, "Windows 시작 때 자동 실행").on_hover_text("이 PC에 로그인하면 창 없이 트레이에서 시작합니다").changed() {
                     if let Err(e) = crate::autostart::set(self.autostart) {
                         self.autostart = crate::autostart::is_enabled();
                         self.say(e, true);
                     }
                 }
-                save |= ui.checkbox(&mut self.cfg.close_to_tray, "창을 닫으면 트레이로 숨김").changed();
+                save |= theme::check(ui, &mut self.cfg.close_to_tray, "창을 닫으면 트레이로 숨김").changed();
             });
             theme::section(ui, "데이터", |ui| {
                 theme::row(ui, "설정 파일", |ui| {
@@ -870,6 +896,67 @@ impl App {
 }
 
 impl App {
+    fn glossary_export(&mut self) {
+        let Some(path) = rfd::FileDialog::new().set_title("용어집 내보내기").add_filter("CSV", &["csv"]).set_file_name("용어집.csv").save_file() else { return };
+        let rows = crate::glossary::rows(&self.cfg.glossary);
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        match std::fs::write(&path, crate::glossary_csv::to_csv(&rows)) {
+            Ok(()) => self.say(format!("용어 {}개를 내보냈습니다 · {name}", rows.len()), false),
+            Err(e) => self.say(format!("용어집을 저장하지 못했습니다. 파일이 다른 프로그램에서 열려 있으면 닫고 다시 하세요: {e}"), true),
+        }
+    }
+
+    fn glossary_pick(&mut self) {
+        let Some(path) = rfd::FileDialog::new().set_title("용어집 가져오기").add_filter("CSV", &["csv", "txt"]).pick_file() else { return };
+        match crate::glossary_csv::load(&path) {
+            Ok(i) => self.glossary_import = Some(i),
+            Err(e) => self.say(format!("용어집을 가져오지 못했습니다: {e:#}"), true),
+        }
+    }
+
+    /// 가져올 파일을 검사한 결과. 여기서 고르기 전에는 용어집을 바꾸지 않는다
+    fn glossary_import_view(ui: &mut egui::Ui, import: &crate::glossary_csv::Import, now: &[(String, String)]) -> ImportChoice {
+        let mut choice = ImportChoice::Wait;
+        let d = import.diff(now);
+        theme::card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width().max(0.0));
+            ui.add(egui::Label::new(egui::RichText::new(&import.name).strong()).truncate());
+            ui.label(format!("새 용어 {}개 · 번역이 바뀌는 용어 {}개 · 그대로 {}개", d.new, d.changed, d.same));
+            theme::note(ui, "합치기: 새 용어를 더하고 바뀐 번역을 고칩니다.");
+            theme::note(ui, &format!("모두 바꾸기: 파일의 용어만 남깁니다. 파일에 없는 용어 {}개는 지웁니다.", d.missing));
+            ui.horizontal_wrapped(|ui| {
+                if theme::primary(ui, d.new + d.changed > 0, "합치기").clicked() {
+                    choice = ImportChoice::Merge;
+                }
+                if ui.add_enabled(!import.terms.is_empty() && d.new + d.changed + d.missing > 0, egui::Button::new("모두 바꾸기")).clicked() {
+                    choice = ImportChoice::Replace;
+                }
+                if ui.button("취소").clicked() {
+                    choice = ImportChoice::Cancel;
+                }
+            });
+        });
+        if import.issues.is_empty() {
+            ui.weak("걸러낸 줄이 없습니다.");
+            return choice;
+        }
+        let dup = import.issues.iter().filter(|i| i.duplicate).count();
+        theme::header(ui, &format!("걸러낸 줄 {}개", import.issues.len()), &format!("양식 {} · 중복 {dup}", import.issues.len() - dup), |ui| {
+            if ui.button("목록 복사").clicked() {
+                ui.ctx().copy_text(import.issues_text());
+            }
+        });
+        const SHOWN: usize = 300;
+        for i in import.issues.iter().take(SHOWN) {
+            ui.add(egui::Label::new(egui::RichText::new(format!("{}번째 줄: {}", i.line, i.reason)).color(ui.visuals().error_fg_color).small()).wrap());
+            ui.add(egui::Label::new(&i.text).truncate());
+        }
+        if import.issues.len() > SHOWN {
+            ui.weak(format!("… 그 밖에 {}개. 목록 복사로 모두 볼 수 있습니다", import.issues.len() - SHOWN));
+        }
+        choice
+    }
+
     /// 옆 패널: 용어집
     fn glossary_panel(&mut self, ui: &mut egui::Ui) {
         let mut open = true;
@@ -888,7 +975,43 @@ impl App {
                 }
             });
             ui.add(egui::Label::new(egui::RichText::new("다음 번역부터 쓰입니다. 그대로 둘 이름은 양쪽을 같게 적습니다.").weak().small()).wrap());
-            if self.glossary_as_text {
+            let mut pick = false;
+            ui.horizontal(|ui| {
+                pick = ui.button("CSV 가져오기…").on_hover_text("고친 CSV 파일을 검사해서 보여 준 뒤 적용합니다").clicked();
+                let any = !self.glossary_rows.is_empty() || !self.cfg.glossary.trim().is_empty();
+                if ui.add_enabled(any, egui::Button::new("CSV 내보내기…")).on_hover_text("메모장이나 엑셀에서 고칠 수 있는 파일로 저장합니다").clicked() {
+                    self.glossary_export();
+                }
+            });
+            if pick {
+                self.glossary_pick();
+            }
+            if let Some(import) = self.glossary_import.take() {
+                let now = crate::glossary::rows(&self.cfg.glossary);
+                let choice = egui::ScrollArea::vertical().id_salt("import").auto_shrink([false, false]).show(ui, |ui| Self::glossary_import_view(ui, &import, &now)).inner;
+                match choice {
+                    ImportChoice::Wait => self.glossary_import = Some(import),
+                    ImportChoice::Cancel => {}
+                    choice => {
+                        let mut rows = crate::glossary::rows(&self.cfg.glossary);
+                        let d = import.diff(&rows);
+                        let mut msg = format!("용어집을 가져왔습니다 · 새 용어 {}개 · 바뀐 용어 {}개", d.new, d.changed);
+                        if choice == ImportChoice::Replace {
+                            rows = import.terms.clone();
+                            msg += &format!(" · 지운 용어 {}개", d.missing);
+                        } else {
+                            import.merge(&mut rows);
+                        }
+                        if !import.issues.is_empty() {
+                            msg += &format!(" · 걸러낸 줄 {}개", import.issues.len());
+                        }
+                        self.glossary_rows = rows;
+                        self.say(msg, false);
+                        rows_changed = true;
+                        save = true;
+                    }
+                }
+            } else if self.glossary_as_text {
                 let bad = crate::glossary::parse(&self.cfg.glossary).1;
                 if bad > 0 {
                     ui.colored_label(ui.visuals().error_fg_color, format!("읽지 못한 줄 {bad}개 (= 양쪽에 낱말이 있어야 합니다)"));
@@ -1390,6 +1513,7 @@ impl App {
             theme::columns(ui, |cols| {
                 // 원문
                 let ui = &mut cols[0];
+                let width = ui.available_width();
                 theme::header(ui, "원문", &format!("{}자", self.input.chars().count()), |ui| {
                     if ui.add_enabled(!self.input.is_empty(), egui::Button::new("지우기")).clicked() {
                         self.input.clear();
@@ -1397,8 +1521,17 @@ impl App {
                         self.detected = None;
                         self.last_key.clear();
                     }
-                    if ui.button("붙여넣고 번역").on_hover_text("클립보드의 글을 넣고 바로 번역합니다").clicked() {
+                    // 칸이 좁으면 이름을 줄이고, 아주 좁으면 뺀다(Ctrl+V로 넣을 수 있다)
+                    let paste = if width < 320.0 { "붙여넣기" } else { "붙여넣고 번역" };
+                    if width >= 240.0 && ui.button(paste).on_hover_text("클립보드의 글을 넣고 바로 번역합니다").clicked() {
                         self.from_clipboard(ui.ctx());
+                    }
+                    // 번역하는 중이라도 글을 고쳤으면 다시 시킬 수 있다
+                    let text = self.input.trim();
+                    let running = self.busy && self.pending.as_ref().is_some_and(|p| p.input == text);
+                    if theme::primary(ui, !text.is_empty() && !running, "번역").on_hover_text("Ctrl+Enter").clicked() {
+                        let ctx = ui.ctx().clone();
+                        self.start_translate(&ctx, true);
                     }
                 });
                 let h = ui.available_height();
