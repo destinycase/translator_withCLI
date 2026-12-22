@@ -9,6 +9,7 @@ mod glossary_csv;
 mod history;
 mod hotkey;
 mod lang;
+mod notes;
 mod pdf_word;
 mod picture;
 mod rich;

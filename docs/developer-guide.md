@@ -47,7 +47,7 @@
 | PDF 변환 (`src/pdf_word.rs`, `src/pdf_to_docx.ps1`) | 숨은 Word로 PDF를 docx로 바꾸기, 시간 제한, 멈춘 Word 끄기 | PDF를 `--file`로 번역해 Word에서 열어 본다. 끝난 뒤 `WINWORD`·`PDFREFLOW`가 남지 않는지 본다 |
 | 문단 안 서식 지키기 (`src/rich.rs`) | 문단을 글과 서식 표시로 바꾸고, 번역문의 표시 자리에 서식을 되돌린다 | `cargo test`, 서식이 섞인 문서를 `--file`로 번역해 Word·PowerPoint에서 열어 본다 |
 | 아이콘 (`assets/icon/`) | 원본 `icon.svg`(16칸 좌표), 만드는 스크립트 `make_icon.py`(Pillow, 맑은 고딕 굵게, 8배로 그려 줄임). 만든 것: `app.ico`(16~256px, `build.rs`가 `winresource`로 실행 파일에 넣음), `icon-64.rgba`(창), `icon-32.rgba`(트레이), 확인용 PNG. 모양을 바꾸면 스크립트를 고쳐 다시 실행하고 만든 파일도 함께 커밋한다 | 실행 파일·창·트레이에 보이는지 |
-| 업데이트 노트 (`assets/update_notes.json`) | 안정 버전 단위의 사용자용 변경 요약. 아직 띄우는 화면은 없다 | |
+| 업데이트 노트 (`assets/update_notes.json`, `src/notes.rs`) | 안정 버전 단위의 사용자용 변경 요약과 그 팝업. 지금 버전보다 높은 줄의 노트는 "지금 버전" 탭으로 보인다 | `cargo test`(버전 순서, 쉬운 말, 길이), 설정에서 열어 본다 |
 
 ### CLI별 실행 방법(기본값)
 
@@ -186,7 +186,6 @@ eframe의 저장 기능(`persistence`)으로 창 위치·크기, egui 메모리(
 - `codex app-server`의 주고받는 형식은 Codex가 업데이트되면 바뀔 수 있습니다. 맞지 않으면 보통 방식으로 넘어갑니다.
 - 긴 글을 고쳐 나누는 자리가 밀리면 뒤 조각도 다시 번역합니다.
 - 실행 파일이 약 43MB입니다(언어 인식 모델 포함).
-- 업데이트 노트를 띄우는 화면이 아직 없습니다.
 
 ## 7. 해 보았지만 효과가 없었던 개선
 

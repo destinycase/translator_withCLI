@@ -169,6 +169,8 @@ pub struct App {
     file_cancel: Cancel,
     file_tx: Sender<(u64, FileMsg)>,
     file_rx: Receiver<(u64, FileMsg)>,
+    /// 업데이트 노트 팝업에서 고른 탭. 닫혀 있으면 None
+    notes: Option<usize>,
     _tray: Option<crate::tray::Tray>,
 }
 
@@ -276,6 +278,7 @@ impl App {
             file_cancel: Cancel::default(),
             file_tx,
             file_rx,
+            notes: None,
             _tray: tray.ok(),
         };
         if let Some(e) = tray_err {
@@ -781,9 +784,12 @@ impl App {
     fn settings_panel(&mut self, ui: &mut egui::Ui) {
         let mut open = true;
         let mut save = false;
-        theme::header(ui, "설정", "바꾸면 바로 저장됩니다", |ui| {
+        theme::header(ui, "설정", "바로 저장됨", |ui| {
             if ui.button("닫기").clicked() {
                 open = false;
+            }
+            if ui.button("업데이트 노트").on_hover_text("새로워진 점을 봅니다").clicked() {
+                self.notes = Some(0);
             }
         });
         egui::ScrollArea::vertical().id_salt("settings").auto_shrink([false, false]).show(ui, |ui| {
@@ -1515,6 +1521,11 @@ impl eframe::App for App {
             Tab::Text => self.text_tab(ctx),
         }
 
+        if let Some(tab) = &mut self.notes {
+            if !crate::notes::popup(ctx, tab) {
+                self.notes = None;
+            }
+        }
     }
 
     /// 트레이에서 끝낼 때는 창이 숨어 있어 끝날 때 저장이 안 될 수 있으므로 자주 저장한다(작은 파일)
