@@ -105,6 +105,9 @@ pub struct App {
     trig_rx: Receiver<Trigger>,
     double_copy: DoubleCopy,
     settings_open: bool,
+    glossary_open: bool,
+    /// 용어집을 고쳤고 아직 저장하지 않았는지
+    glossary_dirty: bool,
     models_tx: Sender<ModelsResult>,
     models_rx: Receiver<ModelsResult>,
     models_busy: bool,
@@ -214,6 +217,8 @@ impl App {
             trig_rx,
             double_copy,
             settings_open: false,
+            glossary_open: false,
+            glossary_dirty: false,
             models_tx,
             models_rx,
             models_busy: false,
@@ -278,6 +283,11 @@ impl App {
         (source, target)
     }
 
+    /// 번역을 바꾸는 것을 모두 이은 글. 같으면 자동 번역이 다시 부르지 않는다
+    fn key_of(&self, text: &str, source: Option<&str>, target: &str, r: &crate::config::Runner) -> String {
+        [text, source.unwrap_or(""), target, &r.id, &r.model, &r.effort, &self.cfg.glossary].join("|")
+    }
+
     fn start_translate(&mut self, ctx: &egui::Context, force: bool) {
         let text = self.input.trim().to_string();
         if text.is_empty() {
@@ -287,7 +297,7 @@ impl App {
         self.detect_now();
         let (source, target) = self.langs();
         let Some(runner) = self.cfg.runner().cloned() else { return };
-        let key = format!("{}|{}|{}|{}|{}|{}", text, source.clone().unwrap_or_default(), target, runner.id, runner.model, runner.effort);
+        let key = self.key_of(&text, source.as_deref(), &target, &runner);
         if !force && key == self.last_key {
             return;
         }
@@ -319,6 +329,7 @@ impl App {
             part: None,
             context: None,
             segmented: false,
+            glossary: crate::glossary::parse(&self.cfg.glossary).0,
         };
         let max_chars = self.cfg.chunk_chars;
         let context_chars = self.cfg.chunk_context_chars;
@@ -657,7 +668,7 @@ impl App {
             // 불러온 내용은 다시 번역하지 않는다
             let (src, tgt) = self.langs();
             if let Some(r) = self.cfg.runner() {
-                self.last_key = format!("{}|{}|{}|{}|{}|{}", self.input.trim(), src.unwrap_or_default(), tgt, r.id, r.model, r.effort);
+                self.last_key = self.key_of(self.input.trim(), src.as_deref(), &tgt, r);
             }
         }
         if let Some(i) = remove {
@@ -723,6 +734,14 @@ impl App {
                     .add(egui::DragValue::new(&mut self.cfg.chunk_context_chars).range(0..=3000))
                     .on_hover_text("다음 조각을 보낼 때 앞 조각의 끝부분을 이만큼 함께 보내 문맥을 잇습니다(동시에 번역할 때는 원문만). 0이면 보내지 않습니다")
                     .changed();
+                ui.end_row();
+                ui.label("용어집");
+                ui.horizontal(|ui| {
+                    ui.label(format!("{}개", crate::glossary::parse(&self.cfg.glossary).0.len()));
+                    if ui.small_button("고치기…").on_hover_text("이름이나 업무 용어를 어떻게 번역할지 정해 둡니다").clicked() {
+                        self.glossary_open = true;
+                    }
+                });
                 ui.end_row();
                 ui.label("시간 제한(초, 조각마다)");
                 save |= ui.add(egui::DragValue::new(&mut self.cfg.timeout_secs).range(10..=600)).changed();
@@ -808,6 +827,33 @@ impl App {
 }
 
 impl App {
+    fn glossary_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.glossary_open;
+        let mut save = false;
+        egui::Window::new("용어집").open(&mut open).default_width(380.0).show(ctx, |ui| {
+            ui.label("한 줄에 하나씩 \"원문 = 번역\"으로 적습니다.");
+            ui.weak("글·파일·이미지 번역에 모두 쓰고, 반대 방향으로 번역할 때도 씁니다. 번역하지 않을 이름은 양쪽을 같게 적습니다.");
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                let r = ui.add(egui::TextEdit::multiline(&mut self.cfg.glossary).desired_rows(12).desired_width(f32::INFINITY).hint_text("library = 도서관\nLumen = Lumen"));
+                self.glossary_dirty |= r.changed();
+                save |= r.lost_focus();
+            });
+            let (terms, bad) = crate::glossary::parse(&self.cfg.glossary);
+            ui.horizontal(|ui| {
+                ui.weak(format!("{}개", terms.len()));
+                if bad > 0 {
+                    ui.colored_label(ui.visuals().error_fg_color, format!("읽지 못한 줄 {bad}개 (= 양쪽에 낱말이 있어야 합니다)"));
+                }
+            });
+            ui.weak("바꾼 용어집은 다음 번역부터 쓰입니다.");
+        });
+        self.glossary_open = open;
+        if self.glossary_dirty && (save || !open) {
+            self.glossary_dirty = false;
+            self.cfg.save();
+        }
+    }
+
     /// 파일 번역의 (원문 언어, 대상 언어): 위쪽 줄의 언어 선택을 따르고, 자동이면 파일에서 알아낸 언어로
     fn file_langs(&self) -> (Option<String>, String) {
         let det = self.file.detected;
@@ -925,6 +971,7 @@ impl App {
                 part: None,
                 context: None,
                 segmented: false,
+                glossary: crate::glossary::parse(&self.cfg.glossary).0,
             },
             batch_chars: self.cfg.chunk_chars,
             parallel: self.cfg.file_parallel,
@@ -1206,6 +1253,9 @@ impl eframe::App for App {
         if self.settings_open {
             self.settings_window(ctx);
         }
+        if self.glossary_open {
+            self.glossary_window(ctx);
+        }
     }
 
     /// 트레이에서 끝낼 때는 창이 숨어 있어 끝날 때 저장이 안 될 수 있으므로 자주 저장한다(작은 파일)
@@ -1359,6 +1409,7 @@ impl App {
             part: None,
             context: None,
             segmented: false,
+            glossary: crate::glossary::parse(&self.cfg.glossary).0,
         }
     }
 

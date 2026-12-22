@@ -123,6 +123,8 @@ pub struct Config {
     pub file_parallel: usize,
     /// 파일 번역: 결과를 저장할 폴더. 비면 원본 파일이 있는 폴더
     pub file_out_dir: String,
+    /// 용어집. 한 줄에 하나씩 `원문 = 번역`
+    pub glossary: String,
 }
 
 /// 설정 파일을 읽지 못한 실행에서는 저장하지 않는다
@@ -269,6 +271,7 @@ impl Default for Config {
             chunk_parallel: 3,
             file_parallel: 3,
             file_out_dir: String::new(),
+            glossary: String::new(),
             double_copy: true,
             double_copy_ms: 500,
             timeout_secs: 90,

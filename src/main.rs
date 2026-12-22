@@ -4,6 +4,7 @@ mod app;
 mod autostart;
 mod config;
 mod doc;
+mod glossary;
 mod history;
 mod hotkey;
 mod lang;
@@ -50,6 +51,7 @@ fn main() -> eframe::Result<()> {
             part: None,
             context: None,
             segmented: false,
+            glossary: glossary::parse(&cfg.glossary).0,
         };
         let r = cfg.runner().unwrap();
         eprintln!("[{} {} {}] {:?} -> {}", r.name, r.model, r.effort, src, tgt);
@@ -104,6 +106,7 @@ fn main() -> eframe::Result<()> {
                     part: None,
                     context: None,
                     segmented: false,
+                    glossary: glossary::parse(&cfg.glossary).0,
                 },
                 batch_chars: cfg.chunk_chars,
                 parallel: cfg.file_parallel,
@@ -146,6 +149,7 @@ fn main() -> eframe::Result<()> {
                 part: None,
                 context: None,
                 segmented: false,
+                glossary: glossary::parse(&cfg.glossary).0,
             };
             runner::translate_image(&runner, &req, &png, std::time::Duration::from_secs(cfg.timeout_secs.max(5)), &runner::Cancel::default())
         })();
