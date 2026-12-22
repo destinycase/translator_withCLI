@@ -924,6 +924,7 @@ impl App {
         let rows = crate::glossary::rows(&self.cfg.glossary);
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         match std::fs::write(&path, crate::glossary_csv::to_csv(&rows)) {
+            Ok(()) if rows.is_empty() => self.say(format!("용어집이 비어 있어 양식만 내보냈습니다. 둘째 줄부터 한 줄에 하나씩 적으세요 · {name}"), false),
             Ok(()) => self.say(format!("용어 {}개를 내보냈습니다 · {name}", rows.len()), false),
             Err(e) => self.say(format!("용어집을 저장하지 못했습니다. 파일이 다른 프로그램에서 열려 있으면 닫고 다시 하세요: {e}"), true),
         }
@@ -941,17 +942,20 @@ impl App {
     fn glossary_import_view(ui: &mut egui::Ui, import: &crate::glossary_csv::Import, now: &[(String, String)]) -> ImportChoice {
         let mut choice = ImportChoice::Wait;
         let d = import.diff(now);
+        // 수가 같아도 순서만 바뀐 파일이면 적용할 수 있다
+        let mut merged = now.to_vec();
+        import.merge(&mut merged);
         theme::card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width().max(0.0));
             ui.add(egui::Label::new(egui::RichText::new(&import.name).strong()).truncate());
             ui.label(format!("새 용어 {}개 · 번역이 바뀌는 용어 {}개 · 그대로 {}개", d.new, d.changed, d.same));
-            theme::note(ui, "합치기: 새 용어를 더하고 바뀐 번역을 고칩니다.");
+            theme::note(ui, "합치기: 새 용어를 더하고 바뀐 번역을 고칩니다. 파일의 순서대로 위에 놓습니다.");
             theme::note(ui, &format!("모두 바꾸기: 파일의 용어만 남깁니다. 파일에 없는 용어 {}개는 지웁니다.", d.missing));
             ui.horizontal_wrapped(|ui| {
-                if theme::primary(ui, d.new + d.changed > 0, "합치기").clicked() {
+                if theme::primary(ui, merged != now, "합치기").clicked() {
                     choice = ImportChoice::Merge;
                 }
-                if ui.add_enabled(!import.terms.is_empty() && d.new + d.changed + d.missing > 0, egui::Button::new("모두 바꾸기")).clicked() {
+                if ui.add_enabled(!import.terms.is_empty() && import.terms != now, egui::Button::new("모두 바꾸기")).clicked() {
                     choice = ImportChoice::Replace;
                 }
                 if ui.button("취소").clicked() {
@@ -991,7 +995,7 @@ impl App {
                 if ui.button("닫기").clicked() {
                     open = false;
                 }
-                let label = if self.glossary_as_text { "목록으로" } else { "글로 고치기" };
+                let label = if self.glossary_as_text { "목록 보기" } else { "원본 보기" };
                 if ui.button(label).on_hover_text("한 줄에 하나씩 \"원문 = 번역\"으로 적은 글을 한꺼번에 붙여 넣거나 고칩니다").clicked() {
                     self.glossary_as_text = !self.glossary_as_text;
                     self.glossary_rows = crate::glossary::rows(&self.cfg.glossary);
@@ -1001,8 +1005,7 @@ impl App {
             let mut pick = false;
             ui.horizontal(|ui| {
                 pick = ui.button("CSV 가져오기…").on_hover_text("고친 CSV 파일을 검사해서 보여 준 뒤 적용합니다").clicked();
-                let any = !self.glossary_rows.is_empty() || !self.cfg.glossary.trim().is_empty();
-                if ui.add_enabled(any, egui::Button::new("CSV 내보내기…")).on_hover_text("메모장이나 엑셀에서 고칠 수 있는 파일로 저장합니다").clicked() {
+                if ui.button("CSV 내보내기…").on_hover_text("메모장이나 엑셀에서 고칠 수 있는 파일로 저장합니다. 용어집이 비어 있으면 양식만 저장합니다").clicked() {
                     self.glossary_export();
                 }
             });
@@ -1057,7 +1060,7 @@ impl App {
                 let enter = (a.lost_focus() || b.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let add = ui.add_enabled(ready, egui::Button::new("추가").min_size(button));
                 if ready && (add.clicked() || enter) {
-                    self.glossary_rows.push(std::mem::take(&mut self.glossary_new));
+                    self.glossary_rows.insert(0, std::mem::take(&mut self.glossary_new));
                     rows_changed = true;
                     save = true;
                     a.request_focus();
@@ -1071,8 +1074,8 @@ impl App {
                 if self.glossary_rows.is_empty() {
                     ui.weak("아직 없습니다. 위 칸에 적고 추가를 누르세요.");
                 }
-                // 기록처럼 최근에 더한 것이 위에 온다
-                for (i, row) in self.glossary_rows.iter_mut().enumerate().rev() {
+                // 원본 글·CSV 파일과 같은 순서로 보인다. 새로 더한 것은 맨 앞에 넣는다
+                for (i, row) in self.glossary_rows.iter_mut().enumerate() {
                     let editing = [0, 1].iter().any(|k| ui.memory(|m| m.has_focus(egui::Id::new(("glossary", i, *k)))));
                     // 고치는 중인 줄은 찾는 글과 달라져도 사라지지 않게 한다
                     if !q.is_empty() && !editing && !row.0.to_lowercase().contains(&q) && !row.1.to_lowercase().contains(&q) {

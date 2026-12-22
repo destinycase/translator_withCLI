@@ -186,14 +186,11 @@ impl Import {
         d
     }
 
-    /// 새 용어는 더하고 번역이 다른 용어는 고친다. 지금 용어집에만 있는 것은 둔다
+    /// 파일의 용어를 파일 순서대로 앞에 놓고, 지금 용어집에만 있는 것은 그 뒤에 그대로 둔다
     pub fn merge(&self, now: &mut Terms) {
-        for (a, b) in &self.terms {
-            match now.iter_mut().find(|(x, _)| x == a) {
-                Some(row) => row.1 = b.clone(),
-                None => now.push((a.clone(), b.clone())),
-            }
-        }
+        let in_file: std::collections::HashSet<&str> = self.terms.iter().map(|t| t.0.as_str()).collect();
+        now.retain(|t| !in_file.contains(t.0.as_str()));
+        now.splice(0..0, self.terms.iter().cloned());
     }
 
     /// 걸러낸 줄을 글로 (복사용)
@@ -244,6 +241,10 @@ mod tests {
         let i = check("harbor,항구\nLumen,Lumen\nnew,새것");
         assert_eq!(i.diff(&now), Diff { new: 1, changed: 1, same: 1, missing: 1 });
         i.merge(&mut now);
-        assert_eq!(now, vec![t("harbor", "항구"), t("Lumen", "Lumen"), t("old", "옛것"), t("new", "새것")]);
+        // 파일의 순서대로, 파일에 없는 것은 그 뒤에
+        assert_eq!(now, vec![t("harbor", "항구"), t("Lumen", "Lumen"), t("new", "새것"), t("old", "옛것")]);
+        // 빈 용어집을 내보낸 것은 양식(첫 줄)만 있고, 그대로 가져와도 문제가 없다
+        let empty = check(&decode(to_csv(&[]).as_bytes()).unwrap());
+        assert!(empty.terms.is_empty() && empty.issues.is_empty());
     }
 }
