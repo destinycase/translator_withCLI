@@ -35,6 +35,7 @@ fn main() -> eframe::Result<()> {
         }
         let debug = std::env::var_os("TRANSLATOR_DEBUG").is_some();
         let det = lang::Detector::new();
+        let cache = runner::ChunkCache::default();
         for text in texts {
         let started = std::time::Instant::now();
         let d = det.detect(&text);
@@ -65,7 +66,7 @@ fn main() -> eframe::Result<()> {
                 eprintln!("  조각 {d}/{n} 끝남 {:.1}초", started.elapsed().as_secs_f32());
             }
         };
-        match runner::translate_long(r, &req, cfg.chunk_chars, cfg.chunk_context_chars, cfg.chunk_parallel, std::time::Duration::from_secs(cfg.timeout_secs), &runner::Cancel::default(), show) {
+        match runner::translate_long(r, &req, cfg.chunk_chars, cfg.chunk_context_chars, cfg.chunk_parallel, std::time::Duration::from_secs(cfg.timeout_secs), &runner::Cancel::default(), &cache, show) {
             Ok(t) => println!("{t}"),
             Err(e) => eprintln!("오류: {e:#}"),
         }

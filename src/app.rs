@@ -99,6 +99,8 @@ pub struct App {
     parts: Option<(usize, usize)>,
     last_edit: Option<Instant>,
     last_key: String,
+    /// 긴 글에서 끝난 조각의 번역(메모리에만)
+    chunk_cache: runner::ChunkCache,
     cancel: Cancel,
     trig_rx: Receiver<Trigger>,
     double_copy: DoubleCopy,
@@ -205,6 +207,7 @@ impl App {
             parts: None,
             last_edit: None,
             last_key: String::new(),
+            chunk_cache: Default::default(),
             cancel: Cancel::default(),
             installed: Default::default(),
             last_prewarm: Instant::now() - Duration::from_secs(60),
@@ -288,6 +291,10 @@ impl App {
         if !force && key == self.last_key {
             return;
         }
+        if force && !self.busy && key == self.last_key {
+            // 다 된 번역을 다시 시킨 것이므로 새로 번역한다. 실패·중지 뒤에는 last_key가 비어 있어 끝난 조각을 다시 쓴다
+            self.chunk_cache.clear();
+        }
         self.last_key = key;
         self.cancel.kill();
         self.cancel = Cancel::default();
@@ -320,6 +327,7 @@ impl App {
         self.parts = (n_chunks > 1).then_some((0, n_chunks));
         let timeout = Duration::from_secs(self.cfg.timeout_secs.max(5));
         let cancel = self.cancel.clone();
+        let cache = self.chunk_cache.clone();
         let tx = self.result_tx.clone();
         let ctx = ctx.clone();
         self.busy = true;
@@ -331,7 +339,7 @@ impl App {
         }
         std::thread::spawn(move || {
             let t = Instant::now();
-            let r = runner::translate_long(&runner, &req, max_chars, context_chars, parallel, timeout, &cancel, |done, total, so_far| {
+            let r = runner::translate_long(&runner, &req, max_chars, context_chars, parallel, timeout, &cancel, &cache, |done, total, so_far| {
                 let _ = tx.send((generation, Msg::Progress(done, total, so_far.to_string())));
                 ctx.request_repaint();
             });
@@ -657,6 +665,7 @@ impl App {
         }
         if clear {
             self.history.clear();
+            self.chunk_cache.clear();
             self.history_clear_armed = false;
             self.status = "번역 기록을 모두 지웠습니다".into();
             self.error = false;

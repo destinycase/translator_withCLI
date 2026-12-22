@@ -370,6 +370,38 @@ fn joined_so_far(chunks: &[String], got: &[(String, bool)]) -> String {
     out.trim().to_string()
 }
 
+/// 끝난 조각의 번역을 기억해 둔 것. 긴 글을 조금 고치거나 도중에 실패했을 때 끝난 조각을 다시 번역하지 않게 한다.
+/// 메모리에만 두고 파일로 남기지 않는다.
+#[derive(Clone, Default)]
+pub struct ChunkCache(Arc<Mutex<std::collections::VecDeque<(String, String)>>>);
+
+/// 기억할 조각 수. 넘으면 오래된 것부터 버린다
+const CACHE_MAX: usize = 200;
+
+impl ChunkCache {
+    /// 번역을 바꾸는 것(CLI·모델·추론 수준·언어·글)이 모두 같을 때만 같은 열쇠. 앞 조각의 문맥은 참고일 뿐이라 넣지 않는다
+    fn key(r: &Runner, req: &Request, text: &str) -> String {
+        [&r.id, &r.model, &r.effort, req.source_english.as_deref().unwrap_or(""), &req.target_english, &req.fallback_english, text].join("\u{1}")
+    }
+
+    fn get(&self, key: &str) -> Option<String> {
+        self.0.lock().unwrap().iter().find(|x| x.0 == key).map(|x| x.1.clone())
+    }
+
+    fn put(&self, key: String, text: String) {
+        let mut q = self.0.lock().unwrap();
+        q.retain(|x| x.0 != key);
+        q.push_back((key, text));
+        while q.len() > CACHE_MAX {
+            q.pop_front();
+        }
+    }
+
+    pub fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+}
+
 /// 글을 번역한다. 길면 조각으로 나눠 `parallel`개씩 동시에 번역한다(1이면 차례로, 앞 조각의 번역을 이어 받으며).
 /// 글이 나올 때마다 `progress(끝난 조각 수, 모두, 지금까지의 번역)`를 부른다.
 #[allow(clippy::too_many_arguments)]
@@ -381,19 +413,49 @@ pub fn translate_long(
     parallel: usize,
     timeout: Duration,
     cancel: &Cancel,
+    cache: &ChunkCache,
     progress: impl Fn(usize, usize, &str) + Sync,
+) -> Result<String> {
+    let run = |r: &Runner, req: &Request, cancel: &Cancel, partial: &mut dyn FnMut(&str)| translate_partial(r, req, timeout, cancel, partial);
+    translate_long_with(r, req, max_chars, context_chars, parallel, cancel, cache, progress, run)
+}
+
+/// `translate_long`의 본체. 조각 하나를 번역하는 일(`run`)을 밖에서 받아, 시험에서는 CLI 없이 돌린다.
+#[allow(clippy::too_many_arguments)]
+fn translate_long_with(
+    r: &Runner,
+    req: &Request,
+    max_chars: usize,
+    context_chars: usize,
+    parallel: usize,
+    cancel: &Cancel,
+    cache: &ChunkCache,
+    progress: impl Fn(usize, usize, &str) + Sync,
+    run: impl Fn(&Runner, &Request, &Cancel, &mut dyn FnMut(&str)) -> Result<String> + Sync,
 ) -> Result<String> {
     use std::sync::atomic::AtomicUsize;
     let chunks = split_chunks(&req.text, max_chars);
     if chunks.len() == 1 {
-        return translate_partial(r, req, timeout, cancel, &mut |t| progress(0, 1, &clean(t)));
+        return run(r, req, cancel, &mut |t| progress(0, 1, &clean(t)));
     }
     // 빈 조각(공백뿐)은 번역하지 않으므로 번호는 본문이 있는 조각만 센다
     let work: Vec<usize> = (0..chunks.len()).filter(|&i| !chunks[i].trim().is_empty()).collect();
     let total = work.len();
-    let workers = parallel.clamp(1, 8).min(total.max(1));
-    // 조각마다 (지금까지의 번역, 끝났는지)
-    let got: Mutex<Vec<(String, bool)>> = Mutex::new(vec![(String::new(), false); chunks.len()]);
+    // 조각마다 (지금까지의 번역, 끝났는지). 전에 번역한 조각은 그대로 쓴다
+    let key = |i: usize| ChunkCache::key(r, req, chunks[i].trim());
+    let mut start = vec![(String::new(), false); chunks.len()];
+    let mut todo: Vec<usize> = vec![];
+    for (k, &i) in work.iter().enumerate() {
+        match cache.get(&key(i)) {
+            Some(t) => start[i] = (t, true),
+            None => todo.push(k),
+        }
+    }
+    if todo.len() < total {
+        progress(total - todo.len(), total, &joined_so_far(&chunks, &start));
+    }
+    let workers = parallel.clamp(1, 8).min(todo.len().max(1));
+    let got: Mutex<Vec<(String, bool)>> = Mutex::new(start);
     let update = |i: usize, t: String, done: bool| {
         // 잠근 채로 알려야 늦은 소식이 새 소식을 덮지 않는다
         let mut g = got.lock().unwrap();
@@ -409,7 +471,7 @@ pub fn translate_long(
     let cancels: Vec<Cancel> = (0..workers).map(|_| Cancel::default()).collect();
     std::thread::scope(|scope| {
         for my in &cancels {
-            let (work, chunks, got, update, next, running, first_err, cancels, plain) = (&work, &chunks, &got, &update, &next, &running, &first_err, &cancels, &plain);
+            let (work, todo, chunks, got, update, next, running, first_err, plain, key, run) = (&work, &todo, &chunks, &got, &update, &next, &running, &first_err, &plain, &key, &run);
             scope.spawn(move || {
                 struct Finish<'a>(&'a AtomicUsize);
                 impl Drop for Finish<'_> {
@@ -419,28 +481,40 @@ pub fn translate_long(
                 }
                 let _f = Finish(running);
                 loop {
-                    let k = next.fetch_add(1, Ordering::SeqCst);
-                    if k >= total || my.is_cancelled() {
+                    let j = next.fetch_add(1, Ordering::SeqCst);
+                    // 실패한 조각이 있으면 새 조각은 시작하지 않는다. 하고 있던 조각은 끝까지 해서 기억해 둔다
+                    if j >= todo.len() || my.is_cancelled() || first_err.lock().unwrap().is_some() {
                         return;
                     }
+                    let k = todo[j];
                     let i = work[k];
                     let context = (k > 0 && context_chars > 0).then(|| {
                         let p = work[k - 1];
                         // 차례로 할 때만 앞 조각의 번역이 있다
-                        let tr = if workers == 1 { tail_chars(&got.lock().unwrap()[p].0, context_chars) } else { String::new() };
+                        let tr = if parallel <= 1 { tail_chars(&got.lock().unwrap()[p].0, context_chars) } else { String::new() };
                         (tail_chars(&chunks[p], context_chars), tr)
                     });
                     let part = Request { text: chunks[i].trim().to_string(), part: Some((k + 1, total)), context, ..req.clone() };
-                    let r = plain.as_ref().filter(|_| k > 0).unwrap_or(r);
-                    match translate_partial(r, &part, timeout, my, &mut |t| update(i, clean(t), false)) {
-                        Ok(t) => update(i, t, true),
+                    let r = plain.as_ref().filter(|_| j > 0).unwrap_or(r);
+                    let once = || run(r, &part, my, &mut |t| update(i, clean(t), false));
+                    let mut res = once();
+                    if res.is_err() && !my.is_cancelled() {
+                        // 서버가 잠깐 거절하는 일이 있어 한 번만 다시 해 본다
+                        if std::env::var_os("TRANSLATOR_DEBUG").is_some() {
+                            eprintln!("  [조각 {}/{} 실패, 한 번 더] {:#}", k + 1, total, res.as_ref().unwrap_err());
+                        }
+                        res = once();
+                    }
+                    match res {
+                        Ok(t) => {
+                            cache.put(key(i), t.clone());
+                            update(i, t, true);
+                        }
                         Err(e) => {
                             let mut fe = first_err.lock().unwrap();
                             if fe.is_none() && !my.is_cancelled() {
                                 *fe = Some(e.context(format!("{}/{}번째 조각", k + 1, total)));
                             }
-                            drop(fe);
-                            cancels.iter().for_each(|c| c.kill());
                             return;
                         }
                     }
@@ -853,6 +927,59 @@ mod tests {
         assert_eq!(joined_so_far(&chunks, &g(("가", true), ("나나", false), ("다", true))), "가\n\n나나");
         assert_eq!(joined_so_far(&chunks, &g(("", false), ("나", true), ("다", true))), "");
         assert_eq!(joined_so_far(&chunks, &g(("가", true), ("나", true), ("다", true))), "가\n\n나\n다");
+    }
+
+    /// CLI 없이 긴 글 번역을 돌린다. 반환: (결과, 번역을 부른 조각들)
+    fn run_long(text: &str, parallel: usize, cache: &ChunkCache, run: impl Fn(&str, usize) -> Result<String> + Sync) -> (Result<String>, Vec<String>) {
+        let r = Config::default().runners[0].clone();
+        let req = Request { text: text.into(), source_english: None, target_english: "Korean".into(), fallback_english: "English".into(), part: None, context: None, segmented: false };
+        let calls: Mutex<Vec<String>> = Mutex::new(vec![]);
+        let res = translate_long_with(&r, &req, 10, 0, parallel, &Cancel::default(), cache, |_, _, _| {}, |_, q, _, _| {
+            let n = {
+                let mut c = calls.lock().unwrap();
+                c.push(q.text.clone());
+                c.iter().filter(|x| **x == q.text).count()
+            };
+            run(&q.text, n)
+        });
+        let mut c = calls.into_inner().unwrap();
+        c.sort();
+        (res, c)
+    }
+
+    #[test]
+    fn long_text_reuses_finished_chunks() {
+        let ok = |t: &str, _: usize| Ok(t.to_lowercase());
+        let cache = ChunkCache::default();
+        let (res, calls) = run_long("AAAAAAA\n\nBBBBBBB\n\nCCCCCCC", 3, &cache, ok);
+        assert_eq!(res.unwrap(), "aaaaaaa\n\nbbbbbbb\n\nccccccc");
+        assert_eq!(calls.len(), 3);
+        // 가운데만 고치면 그 조각만 다시 번역한다
+        let (res, calls) = run_long("AAAAAAA\n\nBBXBBBB\n\nCCCCCCC", 3, &cache, ok);
+        assert_eq!(res.unwrap(), "aaaaaaa\n\nbbxbbbb\n\nccccccc");
+        assert_eq!(calls, ["BBXBBBB"]);
+        // 모두 기억하고 있으면 부르지 않고, 지우면 다시 번역한다
+        assert!(run_long("AAAAAAA\n\nBBBBBBB\n\nCCCCCCC", 1, &cache, ok).1.is_empty());
+        cache.clear();
+        assert_eq!(run_long("AAAAAAA\n\nBBBBBBB\n\nCCCCCCC", 1, &cache, ok).1.len(), 3);
+    }
+
+    #[test]
+    fn long_text_retries_once_and_keeps_finished() {
+        let text = "AAAAAAA\n\nBBBBBBB\n\nCCCCCCC";
+        // 한 번 실패하면 다시 해서 끝낸다
+        let cache = ChunkCache::default();
+        let (res, calls) = run_long(text, 1, &cache, |t, n| if t.starts_with('B') && n == 1 { bail!("거절") } else { Ok(t.to_lowercase()) });
+        assert!(res.is_ok());
+        assert_eq!(calls, ["AAAAAAA", "BBBBBBB", "BBBBBBB", "CCCCCCC"]);
+        // 두 번 실패하면 멈추고, 다음에는 끝난 조각을 빼고 한다
+        let cache = ChunkCache::default();
+        let (res, calls) = run_long(text, 1, &cache, |t, _| if t.starts_with('B') { bail!("거절") } else { Ok(t.to_lowercase()) });
+        assert!(format!("{:#}", res.unwrap_err()).contains("2/3번째 조각"));
+        assert_eq!(calls, ["AAAAAAA", "BBBBBBB", "BBBBBBB"]);
+        let (res, calls) = run_long(text, 1, &cache, |t, _| Ok(t.to_lowercase()));
+        assert!(res.is_ok());
+        assert_eq!(calls, ["BBBBBBB", "CCCCCCC"]);
     }
 
     #[test]

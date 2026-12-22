@@ -38,6 +38,7 @@ CLI 번역기를 개선하거나 문제를 이야기할 때 같은 대상을 같
 | 긴 글 나누기 | 원문이 정한 글자 수보다 길면 조각으로 나눠 번역하는 것 (`chunk_chars`, `split_chunks`, `translate_long`) |
 | 긴 글 동시 번역 | 나눈 조각을 여러 개 함께 번역하는 것. 1이면 차례로 (`chunk_parallel`) |
 | 조각 | 긴 글을 나눈 한 부분. 요청문에 "전체 n개 중 i번째"를 적어 보낸다 |
+| 조각 다시 쓰기 | 끝난 조각의 번역을 메모리에 기억해 두고, 같은 조각은 다시 번역하지 않는 것 (`ChunkCache`) |
 | 조각 사이 문맥 | 조각에 참고로 함께 보내는 앞 조각의 끝부분(원문 `<prev_src>`, 차례로 번역할 때는 번역 `<prev_translation>`도). 다시 번역하지 않는다 (`chunk_context_chars`, `tail_chars`) |
 | Ctrl+C 두 번 | 짧은 간격으로 `Ctrl+C`를 두 번 누르면 클립보드 번역 (`double_copy`) |
 | 파일 번역 | Word(.docx)·PowerPoint(.pptx)·PDF를 통째로 번역해 새 파일로 저장하는 것. 위쪽 **파일 번역** 탭 (`doc.rs`) |
