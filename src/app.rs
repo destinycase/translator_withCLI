@@ -258,12 +258,12 @@ impl App {
             _tray: tray.ok(),
         };
         if let Some(e) = tray_err {
-            app.set_error(&e);
+            app.say(e, true);
         }
         // 설정·기록을 읽다 생긴 문제는 함께 보인다
         let warns: Vec<String> = [Config::take_load_warning(), app.history.warning.take()].into_iter().flatten().collect();
         if !warns.is_empty() {
-            app.set_error(&warns.join("  /  "));
+            app.say(warns.join("  /  "), true);
         }
         crate::autostart::refresh_path();
         crate::session::keep_warm();
@@ -274,6 +274,60 @@ impl App {
     fn set_error(&mut self, msg: &str) {
         self.status = msg.to_string();
         self.error = true;
+    }
+
+    /// 어느 탭의 번역과도 상관없는 알림. 보고 있는 탭의 상태 줄에 보인다(그 탭이 번역 중이면 진행 상황을 가리지 않게 글 번역 쪽에 둔다)
+    fn say(&mut self, msg: String, error: bool) {
+        let (m, e) = match self.tab {
+            Tab::File if !self.file.busy && !self.file.loading => (&mut self.file.message, &mut self.file.error),
+            Tab::Image if !self.img.busy => (&mut self.img.message, &mut self.img.error),
+            _ => (&mut self.status, &mut self.error),
+        };
+        *m = msg;
+        *e = error;
+    }
+
+    /// 맨 아래의 상태 줄. 탭마다 그 탭의 진행·결과·오류를 보인다
+    fn status_bar(&self, ctx: &egui::Context) {
+        let secs = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+        let (busy, text, error) = match self.tab {
+            Tab::Text => {
+                let parts = self.parts.map(|(d, n)| format!(" · {d}/{n} 끝남")).unwrap_or_default();
+                let t = if self.busy { format!("{}{} {:.1}초", self.status, parts, self.started.elapsed().as_secs_f32()) } else { self.status.clone() };
+                (self.busy, t, self.error)
+            }
+            Tab::File => {
+                let (d, n) = self.file.progress;
+                let t = if self.file.busy { format!("{} · {d}/{n} 문단 {:.0}초", self.file.message, secs(self.file.started)) } else { self.file.message.clone() };
+                (self.file.busy || self.file.loading, t, self.file.error)
+            }
+            Tab::Image => {
+                let t = if self.img.busy { format!("{} {:.1}초", self.img.message, secs(self.img.started)) } else { self.img.message.clone() };
+                (self.img.busy, t, self.img.error)
+            }
+        };
+        egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.cfg.double_copy {
+                    ui.weak("클립보드 번역: Ctrl+C 두 번");
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if busy {
+                        ui.spinner();
+                    }
+                    // 파일 이름이나 오류가 길면 줄이고, 마우스를 올리면 모두 보인다
+                    let first = text.lines().next().filter(|l| !l.is_empty()).unwrap_or("준비됨");
+                    let mut line = egui::RichText::new(first);
+                    if error && !busy {
+                        line = line.color(ui.visuals().error_fg_color);
+                    }
+                    let r = ui.add(egui::Label::new(line).truncate());
+                    if text.lines().count() > 1 {
+                        r.on_hover_text(&text);
+                    }
+                });
+            });
+        });
     }
 
     fn detect_now(&mut self) {
@@ -464,12 +518,12 @@ impl App {
                             rn.model = rn.models[0].clone();
                         }
                         rn.fix_effort();
-                        self.status = format!("{} 모델 {}개를 받았습니다", rn.name, rn.models.len());
-                        self.error = false;
+                        let msg = format!("{} 모델 {}개를 받았습니다", rn.name, rn.models.len());
+                        self.say(msg, false);
                     }
                     self.cfg.save();
                 }
-                Err(e) => self.set_error(&format!("모델 목록 받기 실패: {e:#}")),
+                Err(e) => self.say(format!("모델 목록 받기 실패: {e:#}"), true),
             }
         }
         // 입력이 멈추면 자동 번역
@@ -503,6 +557,7 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut changed = false;
+        let mut fetching = None;
         ui.horizontal(|ui| {
             let auto_src = match self.detected {
                 Some((c, conf)) if conf >= lang::SURE => format!("자동 감지: {}", lang::label(c)),
@@ -583,8 +638,7 @@ impl App {
                         let rc = r.clone();
                         let tx = self.models_tx.clone();
                         let ctx = ctx.clone();
-                        self.status = format!("{} 모델 목록 받는 중…", rc.name);
-                        self.error = false;
+                        fetching = Some(format!("{} 모델 목록 받는 중…", rc.name));
                         std::thread::spawn(move || {
                             let res = runner::fetch_models(&rc);
                             let _ = tx.send((rc.id.clone(), res));
@@ -598,6 +652,9 @@ impl App {
                 changed = true;
             }
         });
+        if let Some(m) = fetching {
+            self.say(m, false);
+        }
         if changed && !self.input.trim().is_empty() {
             self.start_translate(ctx, false);
         }
@@ -686,8 +743,7 @@ impl App {
             self.history.clear();
             self.chunk_cache.clear();
             self.history_clear_armed = false;
-            self.status = "번역 기록을 모두 지웠습니다".into();
-            self.error = false;
+            self.say("번역 기록을 모두 지웠습니다".into(), false);
         }
     }
 
@@ -753,7 +809,7 @@ impl App {
                 if ui.checkbox(&mut self.autostart, "자동 실행 (트레이에서 시작)").on_hover_text("이 PC에 로그인하면 창 없이 트레이에서 시작합니다").changed() {
                     if let Err(e) = crate::autostart::set(self.autostart) {
                         self.autostart = crate::autostart::is_enabled();
-                        self.set_error(&e);
+                        self.say(e, true);
                     }
                 }
                 ui.end_row();
@@ -1012,6 +1068,10 @@ impl App {
                             self.file.error = false;
                             self.file.result = Some(p);
                         }
+                        Err(_) if self.file_cancel.is_cancelled() => {
+                            self.file.message = "중지함".into();
+                            self.file.error = false;
+                        }
                         Err(e) => {
                             self.file.message = format!("{e:#}");
                             self.file.error = true;
@@ -1152,18 +1212,13 @@ impl App {
                     if ui.button("중지").clicked() {
                         self.file_cancel.kill();
                     }
-                    ui.spinner();
                     let (d, n) = self.file.progress;
-                    let secs = self.file.started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
-                    ui.add(egui::ProgressBar::new(if n > 0 { d as f32 / n as f32 } else { 0.0 }).desired_width(180.0).text(format!("{d}/{n} 문단 · {secs:.0}초")));
+                    ui.add(egui::ProgressBar::new(if n > 0 { d as f32 / n as f32 } else { 0.0 }).desired_width(180.0).text(format!("{d}/{n} 문단")));
                     ctx.request_repaint_after(Duration::from_millis(500));
                 } else {
                     let ready = self.file.doc.as_ref().is_some_and(|d| !d.segments.is_empty()) && !self.file.loading;
                     if ui.add_enabled(ready, egui::Button::new("번역 시작")).clicked() {
                         start = true;
-                    }
-                    if self.file.loading {
-                        ui.spinner();
                     }
                     if let Some(p) = &self.file.result {
                         if ui.button("파일 열기").clicked() {
@@ -1175,15 +1230,6 @@ impl App {
                     }
                 }
             });
-            if !self.file.message.is_empty() && !self.file.busy {
-                if self.file.error {
-                    ui.colored_label(ui.visuals().error_fg_color, &self.file.message);
-                } else {
-                    ui.label(&self.file.message);
-                }
-            } else if self.file.busy {
-                ui.weak(&self.file.message);
-            }
         });
         if let Some(p) = pick {
             self.file_pick(ctx, p);
@@ -1305,31 +1351,7 @@ impl eframe::App for App {
             ui.add_space(4.0);
         });
 
-        if self.tab == Tab::Text {
-        egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if self.busy {
-                    ui.spinner();
-                    let p = match self.parts {
-                        Some((d, n)) => format!(" · {}/{} 끝남", d, n),
-                        None => String::new(),
-                    };
-                    ui.label(format!("{}{} {:.1}초", self.status, p, self.started.elapsed().as_secs_f32()));
-                } else if self.error {
-                    ui.colored_label(ui.visuals().error_fg_color, self.status.lines().next().unwrap_or(""))
-                        .on_hover_text(&self.status);
-                } else {
-                    ui.label(&self.status);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.cfg.double_copy {
-                        ui.weak("클립보드 번역: Ctrl+C 두 번");
-                    }
-                });
-            });
-        });
-
-        }
+        self.status_bar(ctx);
 
         if self.history_open {
             self.history_panel(ctx);
@@ -1625,20 +1647,12 @@ impl App {
                     self.img.generation += 1;
                     self.img.message = "중지함".into();
                 }
-                ui.spinner();
-                ui.label(format!("{:.1}초", self.img.started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0)));
                 ctx.request_repaint_after(Duration::from_millis(200));
             }
         });
         if !can_image {
             let name = self.cfg.runner().map(|r| r.name.clone()).unwrap_or_default();
             ui.colored_label(ui.visuals().error_fg_color, format!("{name}(으)로는 이미지를 번역할 수 없습니다. 위쪽 줄에서 Claude나 Codex를 고르세요."));
-        } else if !self.img.message.is_empty() {
-            if self.img.error {
-                ui.colored_label(ui.visuals().error_fg_color, self.img.message.lines().next().unwrap_or("")).on_hover_text(&self.img.message);
-            } else {
-                ui.weak(&self.img.message);
-            }
         }
         ui.separator();
         let h = ui.available_height();
