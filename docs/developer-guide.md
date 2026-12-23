@@ -48,7 +48,7 @@
 | PDF 변환 (`src/pdf_word.rs`, `src/pdf_to_docx.ps1`) | 숨은 Word로 PDF를 docx로 바꾸기, 시간 제한, 멈춘 Word 끄기 | PDF를 `--file`로 번역해 Word에서 열어 본다. 끝난 뒤 `WINWORD`·`PDFREFLOW`가 남지 않는지 본다 |
 | 문단 안 서식 지키기 (`src/rich.rs`) | 문단을 글과 서식 표시로 바꾸고, 번역문의 표시 자리에 서식을 되돌린다 | `cargo test`, 서식이 섞인 문서를 `--file`로 번역해 Word·PowerPoint에서 열어 본다 |
 | 아이콘 (`assets/icon/`) | 원본 `icon.svg`(16칸 좌표), 만드는 스크립트 `make_icon.py`(Pillow, 맑은 고딕 굵게, 8배로 그려 줄임). 만든 것: `app.ico`(16~256px, `build.rs`가 `winresource`로 실행 파일에 넣음), `icon-64.rgba`(창), `icon-32.rgba`(트레이), 확인용 PNG. 모양을 바꾸면 스크립트를 고쳐 다시 실행하고 만든 파일도 함께 커밋한다 | 실행 파일·창·트레이에 보이는지 |
-| 업데이트 노트 (`assets/update_notes.json`, `src/notes.rs`) | 안정 버전 단위의 사용자용 변경 요약과 그 팝업. 지금 버전보다 높은 줄의 노트는 "지금 버전" 탭으로 보인다 | `cargo test`(버전 순서, 쉬운 말, 길이), 설정에서 열어 본다 |
+| 업데이트 노트 (`assets/update_notes.json`, `src/notes.rs`) | 안정 버전 단위의 사용자용 변경 요약과 그 팝업. 지금 버전보다 높은 줄의 노트는 "지금 버전" 탭으로 보인다. 셋째 탭부터는 "이전 버전" 하나로 모은다(`tabs`) | `cargo test`(버전 순서, 쉬운 말, 길이), 설정에서 열어 본다 |
 
 ### CLI별 실행 방법(기본값)
 
@@ -86,7 +86,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 
 | 항목 | 뜻 |
 | --- | --- |
-| `config_version` | 설정 판 번호. 기본값에 항목을 더하거나 바꾸면 올립니다. 파일의 번호가 낮으면 프로그램이 `Config::migrate`의 단계대로 고치고, 고치기 전의 파일을 `config.json.before-v<번호>.bak`으로 남긴 뒤 다시 씁니다. 판 3: Claude 모델이 예전 기본값 `claude-haiku-5-5`이면 `claude-sonnet-5-5`로. 판 4: `hotkey` 항목을 없앰(읽을 때 무시, 다시 쓸 때 빠짐), `chunk_chars`를 더함. 판 5: `chunk_context_chars`를 더함. 판 6: 예전 기본 agy 명령이면 `session_cmd`를 채움. 판 7: 예전 기본 agy 명령·`session_cmd`에 `--settings AGY_DENY`(도구 거부 규칙)를 더함. 판 8: 비어 있는 claude·codex의 `image_cmd`를 채움. 판 9: 예전 기본 claude 명령이면 `session_cmd`·`session_format`을 채움. 판 10: 예전 기본 codex 명령이면 같은 두 항목을 채움. 설정 파일이 **없을 때만** 처음 실행으로 보고 기본값을 저장합니다. 읽지 못하거나(잠김, UTF-8 아님) 형식이 틀리면 원본은 그대로 두고 `config.json.broken-<시각>.bak` 사본을 남긴 뒤, 기본값으로 시작하되 그 실행 동안 저장을 막고(`SAVE_BLOCKED`) 화면에 알립니다. 저장은 `.part`에 쓴 뒤 바꿔 넣습니다 |
+| `config_version` | 설정 판 번호. 기본값에 항목을 더하거나 바꾸면 올립니다. 파일의 번호가 낮으면 프로그램이 `Config::migrate`의 단계대로 고치고, 고치기 전의 파일을 `config.json.before-v<번호>.bak`으로 남긴 뒤 다시 씁니다. 판 3: Claude 모델이 예전 기본값 `claude-haiku-5-5`이면 `claude-sonnet-5-5`로. 판 4: `hotkey` 항목을 없앰(읽을 때 무시, 다시 쓸 때 빠짐), `chunk_chars`를 더함. 판 5: `chunk_context_chars`를 더함. 판 6: 예전 기본 agy 명령이면 `session_cmd`를 채움. 판 7: 예전 기본 agy 명령·`session_cmd`에 `--settings AGY_DENY`(도구 거부 규칙)를 더함. 판 8: 비어 있는 claude·codex의 `image_cmd`를 채움. 판 9: 예전 기본 claude 명령이면 `session_cmd`·`session_format`을 채움. 판 10: 예전 기본 codex 명령이면 같은 두 항목을 채움. 판 11: 예전 기본 claude 명령이면 `models_cmd`·`models_format`을 채움. 설정 파일이 **없을 때만** 처음 실행으로 보고 기본값을 저장합니다. 읽지 못하거나(잠김, UTF-8 아님) 형식이 틀리면 원본은 그대로 두고 `config.json.broken-<시각>.bak` 사본을 남긴 뒤, 기본값으로 시작하되 그 실행 동안 저장을 막고(`SAVE_BLOCKED`) 화면에 알립니다. 저장은 `.part`에 쓴 뒤 바꿔 넣습니다 |
 | `active_runner` | 고른 CLI의 `id` |
 | `close_to_tray` | 창을 닫으면 트레이로 숨김 |
 | `history_max` | 남길 번역 기록 수(0이면 남기지 않음) |
@@ -113,7 +113,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 | `stdin` | 요청문을 표준 입력으로(참) / `{prompt}` 자리로(거짓) |
 | `output` | 결과를 읽을 곳: `stdout` 또는 `last`(`{last}` 파일). TL_UI에 없는 항목 |
 | `model`, `model_args`, `models` | 고른 모델, 끼워 넣을 옵션, 목록. 모델이 비면 옵션을 통째로 빼고 CLI 기본 모델을 씁니다 |
-| `models_cmd`, `models_format` | 모델 목록을 받는 명령과 그 출력 형식(`lines` 또는 `codex_json`). `models_format`은 TL_UI에 없는 항목 |
+| `models_cmd`, `models_format` | 모델 목록을 받는 명령과 그 출력 형식(`lines`, `codex_json`, `claude_json`). `claude_json`은 Claude에 시작 요청만 보내고 그 답에서 모델과 추론 수준을 읽는다(번역할 글은 보내지 않는다). `models_format`은 TL_UI에 없는 항목 |
 | `effort`, `effort_args`, `efforts`, `efforts_by_model` | 추론 수준. 고른 값, 옵션, 고를 수 있는 값, 모델별 값. 고를 값이 없으면(Antigravity) 옵션을 뺍니다 |
 | `env` | 실행할 때 더할 환경 변수 |
 | `note` | 사람이 읽는 메모 |

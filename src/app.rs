@@ -666,6 +666,8 @@ impl App {
                         }
                     });
                     cfg_changed |= r.effort != e_before;
+                } else if !r.efforts.is_empty() {
+                    ui.weak("추론: 없음").on_hover_text("이 모델은 추론 수준을 고를 수 없습니다");
                 } else {
                     ui.weak("추론: 모델에 포함").on_hover_text("Antigravity는 모델 이름에 추론 수준이 들어 있습니다");
                 }
@@ -995,6 +997,16 @@ impl App {
         let mut open = true;
         let mut save = false;
         let mut rows_changed = false;
+        // 맨 아래에 고정한다. 목록이 길어도 함께 밀려나지 않는다
+        let mut pick = false;
+        egui::TopBottomPanel::bottom("glossary-csv").resizable(false).frame(egui::Frame::new().inner_margin(egui::Margin { top: 8, ..Default::default() })).show_inside(ui, |ui| {
+            ui.horizontal(|ui| {
+                pick = ui.button("CSV 가져오기…").on_hover_text("고친 CSV 파일을 검사해서 보여 준 뒤 적용합니다").clicked();
+                if ui.button("CSV 내보내기…").on_hover_text("메모장이나 엑셀에서 고칠 수 있는 파일로 저장합니다. 용어집이 비어 있으면 양식만 저장합니다").clicked() {
+                    self.glossary_export();
+                }
+            });
+        });
         {
             let count = format!("{}개", crate::glossary::parse(&self.cfg.glossary).0.len());
             theme::header(ui, "용어집", &count, |ui| {
@@ -1008,13 +1020,6 @@ impl App {
                 }
             });
             ui.add(egui::Label::new(egui::RichText::new("다음 번역부터 쓰입니다. 그대로 둘 이름은 양쪽을 같게 적습니다.").weak().small()).wrap());
-            let mut pick = false;
-            ui.horizontal(|ui| {
-                pick = ui.button("CSV 가져오기…").on_hover_text("고친 CSV 파일을 검사해서 보여 준 뒤 적용합니다").clicked();
-                if ui.button("CSV 내보내기…").on_hover_text("메모장이나 엑셀에서 고칠 수 있는 파일로 저장합니다. 용어집이 비어 있으면 양식만 저장합니다").clicked() {
-                    self.glossary_export();
-                }
-            });
             if pick {
                 self.glossary_pick();
             }

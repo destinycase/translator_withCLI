@@ -933,15 +933,38 @@ pub fn clean(s: &str) -> String {
 }
 
 /// 모델 목록을 받아 온다. (모델 이름들, 모델별 추론 수준)
+/// Claude가 시작 요청에 준 답에서 모델 이름과 모델별 추론 수준. 추론 수준을 고를 수 없는 모델은 빈 목록이다
+fn claude_models(text: &str) -> (Vec<String>, std::collections::BTreeMap<String, Vec<String>>) {
+    let mut models: Vec<String> = vec![];
+    let mut by_model = std::collections::BTreeMap::new();
+    for v in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
+        for m in v["response"]["response"]["models"].as_array().into_iter().flatten() {
+            // "opus" 같은 별명 대신 실제 이름을 쓴다. 별명과 실제 이름이 함께 오면 한 번만 넣는다
+            let Some(name) = m["resolvedModel"].as_str().or(m["value"].as_str()) else { continue };
+            if name == "default" || models.iter().any(|x| x == name) {
+                continue;
+            }
+            models.push(name.to_string());
+            let efforts = m["supportedEffortLevels"].as_array().into_iter().flatten().filter_map(|e| e.as_str().map(String::from)).collect();
+            by_model.insert(name.to_string(), efforts);
+        }
+    }
+    (models, by_model)
+}
+
 pub fn fetch_models(r: &Runner) -> Result<(Vec<String>, std::collections::BTreeMap<String, Vec<String>>)> {
     let (program, args) = r.models_cmd.split_first().ok_or_else(|| anyhow!("이 CLI에는 모델 목록 명령이 없습니다"))?;
     let mut child = command_for(program, args)?
         .current_dir(work_dir())
-        .stdin(Stdio::null())
+        .stdin(if r.models_format == "claude_json" { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
     let out = read_all(child.stdout.take().unwrap());
+    if let Some(mut i) = child.stdin.take() {
+        // 시작 요청만 보내고 닫으면, 답(쓸 수 있는 모델이 들어 있다)을 주고 끝난다
+        let _ = i.write_all(b"{\"type\":\"control_request\",\"request_id\":\"1\",\"request\":{\"subtype\":\"initialize\"}}\n");
+    }
     // CLI가 로그인 안내 등에서 멈춰도 ↻ 모델 버튼이 계속 꺼져 있지 않게 시간 제한을 둔다
     wait_with_timeout(&mut child, Duration::from_secs(60))?;
     let out = out.join().unwrap_or_default();
@@ -966,6 +989,8 @@ pub fn fetch_models(r: &Runner) -> Result<(Vec<String>, std::collections::BTreeM
                 by_model.insert(slug.to_string(), efforts);
             }
         }
+    } else if r.models_format == "claude_json" {
+        (models, by_model) = claude_models(&text);
     } else {
         for line in text.lines() {
             let Some(first) = line.split_whitespace().next() else { continue };
@@ -1098,6 +1123,20 @@ mod tests {
         assert_eq!(base64_encode(b"Man"), "TWFu");
         assert_eq!(base64_encode(b"Ma"), "TWE=");
         assert_eq!(base64_encode(b"M"), "TQ==");
+    }
+
+    #[test]
+    fn claude_model_list() {
+        let text = r#"{"type":"system"}
+{"type":"control_response","response":{"response":{"models":[
+{"value":"default","resolvedModel":"claude-a-2","supportedEffortLevels":["low","max"]},
+{"value":"a","resolvedModel":"claude-a-2","supportedEffortLevels":["low","max"]},
+{"value":"default"},{"value":"claude-b-1"}]}}}"#.replace("[\n", "[").replace(",\n", ",");
+        let (models, by) = claude_models(&text);
+        assert_eq!(models, ["claude-a-2", "claude-b-1"]);
+        assert_eq!(by["claude-a-2"], ["low", "max"]);
+        assert!(by["claude-b-1"].is_empty());
+        assert!(claude_models("not json").0.is_empty());
     }
 
     #[test]

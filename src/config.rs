@@ -20,7 +20,7 @@ pub struct Runner {
     pub models: Vec<String>,
     /// 모델 목록을 받아 오는 명령(선택)
     pub models_cmd: Vec<String>,
-    /// models_cmd 출력 형식: "lines"(줄마다 첫 단어) 또는 "codex_json"
+    /// models_cmd 출력 형식: "lines"(줄마다 첫 단어), "codex_json", "claude_json"(시작 요청을 표준 입력으로 보내고 받은 답)
     pub models_format: String,
     pub effort: String,
     pub effort_args: Vec<String>,
@@ -133,7 +133,7 @@ pub struct Config {
 static SAVE_BLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LOAD_WARNING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-pub const CONFIG_VERSION: u32 = 10;
+pub const CONFIG_VERSION: u32 = 11;
 
 /// Antigravity가 번역 중에 명령 실행·파일 읽고 쓰기·MCP·웹 도구를 쓰지 못하게 하는 이번 실행만의 설정.
 /// (`--mode plan`, `--sandbox`로는 막히지 않았다. 사용자의 agy 설정 파일에는 저장되지 않는다.)
@@ -163,6 +163,13 @@ fn claude_cmd() -> Vec<String> {
 }
 
 /// Claude 띄워 두기: 보통 명령과 같은 권한(도구 없음)으로, 글을 표준 입력(stream-json)으로 기다린다
+/// 모델 목록 받기. 번역할 글 없이 시작 요청만 보내므로 사용량을 쓰지 않는다
+fn claude_models_cmd() -> Vec<String> {
+    s(&[
+        "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
+    ])
+}
 fn claude_session_cmd() -> Vec<String> {
     s(&[
         "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -208,6 +215,8 @@ impl Default for Config {
             note: "도구를 모두 끄고(--tools \"\") 글만 받는다.".into(),
             session_cmd: claude_session_cmd(),
             session_format: "claude".into(),
+            models_cmd: claude_models_cmd(),
+            models_format: "claude_json".into(),
             image_cmd: claude_image_cmd(),
             image_input: "stream_json".into(),
             ..Default::default()
@@ -430,6 +439,15 @@ impl Config {
                 }
             }
         }
+        // 판 11: Claude도 모델 목록을 받는다. 기본 명령을 그대로 쓰던 경우만 채운다
+        if self.config_version < 11 {
+            if let Some(r) = self.runners.iter_mut().find(|r| r.id == "claude") {
+                if r.cmd == claude_cmd() && r.models_cmd.is_empty() {
+                    r.models_cmd = claude_models_cmd();
+                    r.models_format = "claude_json".into();
+                }
+            }
+        }
         self.config_version = CONFIG_VERSION;
     }
 
@@ -568,6 +586,23 @@ mod tests {
         // 띄워 두기도 도구 없이
         let i = claude_session_cmd().iter().position(|a| a == "--tools").unwrap();
         assert_eq!(claude_session_cmd()[i + 1], "");
+    }
+
+    #[test]
+    fn migrate_v11_fills_claude_models_only_for_default_cmd() {
+        for custom in [false, true] {
+            let mut c = Config { config_version: 10, ..Default::default() };
+            let r = c.runners.iter_mut().find(|r| r.id == "claude").unwrap();
+            r.models_cmd.clear();
+            r.models_format = "lines".into();
+            if custom {
+                r.cmd = s(&["my-claude"]);
+            }
+            c.migrate();
+            let r = c.runners.iter().find(|r| r.id == "claude").unwrap();
+            assert_eq!(r.models_cmd.is_empty(), custom);
+            assert_eq!(r.models_format, if custom { "lines" } else { "claude_json" });
+        }
     }
 
     #[test]
