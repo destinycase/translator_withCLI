@@ -499,6 +499,14 @@ pub fn default_out_path(src: &Path, kind: Kind, out_dir: &str, lang: &str) -> Pa
     p
 }
 
+#[cfg(test)]
+impl Doc {
+    /// 시험용: 내용 없는 문서
+    pub fn empty(path: PathBuf) -> Self {
+        Doc { kind: Kind::Docx, path, segments: vec![], parts: vec![], paras: vec![], base: None, note: "", page_starts: vec![] }
+    }
+}
+
 /// 사용자가 적은 파일 이름을 다듬는다: 앞뒤 공백을 빼고, 확장자가 없으면 붙인다. 파일 이름으로 쓸 수 없으면 None
 pub fn out_name(name: &str, kind: Kind) -> Option<String> {
     let name = name.trim().trim_end_matches('.');

@@ -38,6 +38,7 @@
 | 용어집 CSV (`src/glossary_csv.rs`) | 내보내기(BOM 있는 UTF-8), 가져오기: 인코딩(UTF-8·UTF-16·Windows 기본 코드 페이지)과 구분 글자(쉼표·탭·`;`) 알아내기, 줄마다 검사해 걸러내기, 지금 용어집과 견주기·합치기 | `cargo test`, 화면에서 가져오기 |
 | 띄워 두기 (`src/session.rs`) | 미리 띄워 둔 CLI 하나(Claude, Codex, Antigravity), 나오는 대로 받기, 미리 띄우기·새로 띄우기·끝내기 | `TRANSLATOR_DEBUG=1`로 `--once` |
 | 하나만 실행 (`src/single.rs`) | 이름 붙은 뮤텍스·이벤트로 둘째 실행을 막고 첫 창을 부름 | 두 번 실행 |
+| 파일 번역 탭 (`src/app/files.rs`) | 파일 목록, 읽기와 번역을 한 번에 하나씩 차례로 시작하기(`file_pump`), 저장할 곳과 이름. 번역하는 동안 다음 파일을 미리 읽는다 | `cargo test`(차례·중복·다시 하기), 여러 파일을 넣고 번역 중에 더 넣기·중지 |
 | 파일 번역 (`src/doc.rs`) | docx·pptx·pdf에서 번역할 문단 꺼내기, 번역한 글로 새 파일 쓰기, 기본 저장 경로. 병렬 번역은 `runner::translate_segments` | `cargo test`(docx·pptx 왕복, PDF 문단 잇기), `--file` |
 | 이미지 번역의 그림 (`src/picture.rs`) | 그림 파일·클립보드 그림 읽기, 고른 영역을 잘라 줄이기, PNG 만들기. CLI를 부르는 것은 `runner::translate_image` | `cargo test`, Claude와 Codex로 `--image` |
 | 자동 실행 (`src/autostart.rs`) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`의 `translator_withCLI` 값 쓰기·지우기. 값은 `"<exe>" --hidden`. 시작할 때 적힌 exe가 없어졌을 때만 지금 exe로 고친다 | 설정 패널에서 켜고 끄기, `--hidden` 실행 |

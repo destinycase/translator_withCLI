@@ -1,5 +1,7 @@
 //! egui 화면
 
+mod files;
+
 use crate::theme;
 use crate::config::Config;
 use crate::history::{self, History};
@@ -46,38 +48,6 @@ struct ImgTr {
     error: bool,
     original: String,
     translated: String,
-    generation: u64,
-}
-
-/// 파일 번역 스레드가 화면에 보내는 소식
-enum FileMsg {
-    /// 파일을 읽음 (문서, 알아낸 언어)
-    Loaded(anyhow::Result<(Arc<crate::doc::Doc>, Option<(&'static str, f64)>)>),
-    Progress(usize, usize),
-    Done(anyhow::Result<std::path::PathBuf>, Duration),
-}
-
-/// 파일 번역 창의 상태
-#[derive(Default)]
-struct FileTr {
-    path: Option<std::path::PathBuf>,
-    loading: bool,
-    doc: Option<Arc<crate::doc::Doc>>,
-    detected: Option<(&'static str, f64)>,
-    /// 저장할 파일 이름 (폴더는 설정의 `file_dir`)
-    out: String,
-    /// 파일 이름을 사용자가 직접 바꿈 (언어나 폴더가 바뀌어도 그대로 둔다)
-    out_custom: bool,
-    /// 파일 이름을 정할 때의 대상 언어와 폴더
-    out_for: Option<(String, String)>,
-    /// 이 파일을 번역해 만든 결과. 다시 번역하면 이 파일은 덮어쓴다
-    made: Option<std::path::PathBuf>,
-    busy: bool,
-    progress: (usize, usize),
-    started: Option<Instant>,
-    message: String,
-    error: bool,
-    result: Option<std::path::PathBuf>,
     generation: u64,
 }
 
@@ -168,10 +138,10 @@ pub struct App {
     img_cancel: Cancel,
     img_tx: Sender<(u64, ImgMsg)>,
     img_rx: Receiver<(u64, ImgMsg)>,
-    file: FileTr,
+    files: files::Files,
     file_cancel: Cancel,
-    file_tx: Sender<(u64, FileMsg)>,
-    file_rx: Receiver<(u64, FileMsg)>,
+    file_tx: Sender<(u64, files::FileMsg)>,
+    file_rx: Receiver<(u64, files::FileMsg)>,
     /// 업데이트 노트 팝업에서 고른 탭. 닫혀 있으면 None
     notes: Option<usize>,
     _tray: Option<crate::tray::Tray>,
@@ -277,7 +247,7 @@ impl App {
             img_cancel: Cancel::default(),
             img_tx,
             img_rx,
-            file: FileTr::default(),
+            files: files::Files::default(),
             file_cancel: Cancel::default(),
             file_tx,
             file_rx,
@@ -306,7 +276,7 @@ impl App {
     /// 어느 탭의 번역과도 상관없는 알림. 보고 있는 탭의 상태 줄에 보인다(그 탭이 번역 중이면 진행 상황을 가리지 않게 글 번역 쪽에 둔다)
     fn say(&mut self, msg: String, error: bool) {
         let (m, e) = match self.tab {
-            Tab::File if !self.file.busy && !self.file.loading => (&mut self.file.message, &mut self.file.error),
+            Tab::File if !self.files.busy() => (&mut self.files.message, &mut self.files.error),
             Tab::Image if !self.img.busy => (&mut self.img.message, &mut self.img.error),
             _ => (&mut self.status, &mut self.error),
         };
@@ -323,11 +293,7 @@ impl App {
                 let t = if self.busy { format!("{}{} {:.1}초", self.status, parts, self.started.elapsed().as_secs_f32()) } else { self.status.clone() };
                 (self.busy, t, self.error)
             }
-            Tab::File => {
-                let (d, n) = self.file.progress;
-                let t = if self.file.busy { format!("{} · {d}/{n} 문단 {:.0}초", self.file.message, secs(self.file.started)) } else { self.file.message.clone() };
-                (self.file.busy || self.file.loading, t, self.file.error)
-            }
+            Tab::File => (self.files.busy(), self.files.status(), self.files.error),
             Tab::Image => {
                 let t = if self.img.busy { format!("{} {:.1}초", self.img.message, secs(self.img.started)) } else { self.img.message.clone() };
                 (self.img.busy, t, self.img.error)
@@ -1117,300 +1083,6 @@ impl App {
             self.cfg.save();
         }
     }
-
-    /// 파일 번역의 (원문 언어, 대상 언어): 위쪽 줄의 언어 선택을 따르고, 자동이면 파일에서 알아낸 언어로
-    fn file_langs(&self) -> (Option<String>, String) {
-        let det = self.file.detected;
-        let source = if self.source == "auto" { det.filter(|(_, c)| *c >= lang::SURE).map(|(c, _)| c.to_string()) } else { Some(self.source.clone()) };
-        let target = if self.target == "auto" {
-            let guess = source.clone().or(det.map(|(c, _)| c.to_string())).unwrap_or_default();
-            lang::auto_target(&guess, &self.cfg.primary_lang, &self.cfg.secondary_lang)
-        } else {
-            self.target.clone()
-        };
-        (source, target)
-    }
-
-    fn file_pick(&mut self, ctx: &egui::Context, path: std::path::PathBuf) {
-        if self.file.busy {
-            self.file.message = "번역 중에는 파일을 바꿀 수 없습니다. 먼저 중지하세요".into();
-            self.file.error = true;
-            return;
-        }
-        let gen = self.file.generation + 1;
-        self.file = FileTr { generation: gen, path: Some(path.clone()), ..Default::default() };
-        if crate::doc::Kind::of(&path).is_none() {
-            self.file.message = "지원하는 파일은 Word(.docx), PowerPoint(.pptx), PDF입니다".into();
-            self.file.error = true;
-            return;
-        }
-        self.file.loading = true;
-        self.file.message = if crate::doc::Kind::of(&path) == Some(crate::doc::Kind::Pdf) {
-            "PDF를 Word로 바꾸는 중… (쪽이 많으면 오래 걸립니다)".into()
-        } else {
-            "파일을 읽는 중…".into()
-        };
-        let tx = self.file_tx.clone();
-        let det = self.detector.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let r = crate::doc::load(&path).map(|d| {
-                let found = det.detect(&crate::doc::sample(&d)).map(|x| (x.code, x.confidence));
-                (Arc::new(d), found)
-            });
-            let _ = tx.send((gen, FileMsg::Loaded(r)));
-            crate::window::wake(&ctx);
-        });
-    }
-
-    fn poll_file(&mut self) {
-        while let Ok((g, msg)) = self.file_rx.try_recv() {
-            if g != self.file.generation {
-                continue;
-            }
-            match msg {
-                FileMsg::Loaded(r) => {
-                    self.file.loading = false;
-                    match r {
-                        Ok((d, det)) => {
-                            self.file.message = if d.segments.is_empty() {
-                                self.file.error = true;
-                                "파일에서 번역할 글을 찾지 못했습니다".into()
-                            } else {
-                                format!("{} 파일 · 번역할 문단 {}개", d.kind.label(), d.segments.len())
-                            };
-                            self.file.doc = Some(d);
-                            self.file.detected = det;
-                        }
-                        Err(e) => {
-                            self.file.message = format!("{e:#}");
-                            self.file.error = true;
-                        }
-                    }
-                }
-                FileMsg::Progress(d, n) => self.file.progress = (d, n),
-                FileMsg::Done(r, took) => {
-                    self.file.busy = false;
-                    match r {
-                        Ok(p) => {
-                            self.file.message = format!("완료 · {:.1}초 · {}", took.as_secs_f32(), p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
-                            self.file.error = false;
-                            self.file.made = Some(p.clone());
-                            self.file.result = Some(p);
-                        }
-                        Err(_) if self.file_cancel.is_cancelled() => {
-                            self.file.message = "중지함".into();
-                            self.file.error = false;
-                        }
-                        Err(e) => {
-                            self.file.message = format!("{e:#}");
-                            self.file.error = true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn file_start(&mut self, ctx: &egui::Context) {
-        let Some(doc) = self.file.doc.clone() else { return };
-        let Some(runner) = self.cfg.runner().cloned() else { return };
-        // 저장할 폴더를 지정하기로 하고 정하지 않았으면 시작하지 않는다(단추도 눌리지 않는다)
-        let Some(dir) = self.cfg.file_dir().map(str::to_string) else { return };
-        let dir = if dir.is_empty() { doc.path.parent().map(|p| p.to_path_buf()).unwrap_or_default() } else { std::path::PathBuf::from(dir) };
-        if !dir.as_os_str().is_empty() && !dir.is_dir() {
-            self.file.message = format!("저장할 폴더가 없습니다: {}", dir.display());
-            self.file.error = true;
-            return;
-        }
-        let Some(name) = crate::doc::out_name(&self.file.out, doc.kind) else {
-            self.file.message = "파일 이름을 확인하세요. 비어 있거나 쓸 수 없는 글자(\\ / : * ? \" < > |)가 있습니다".into();
-            self.file.error = true;
-            return;
-        };
-        let mut out = dir.join(&name);
-        if crate::doc::same_file(&out, &doc.path) {
-            self.file.message = "원본과 같은 파일에는 저장할 수 없습니다".into();
-            self.file.error = true;
-            return;
-        }
-        // 다른 파일을 덮어쓰지 않는다. 방금 이 파일을 번역해 만든 결과는 다시 써도 된다
-        if out.exists() && self.file.made.as_ref() != Some(&out) {
-            if self.file.out_custom {
-                self.file.message = format!("같은 이름의 파일이 이미 있습니다: {name}. 파일 이름을 바꾸세요");
-                self.file.error = true;
-                return;
-            }
-            out = crate::doc::default_out_path(&doc.path, doc.kind, self.cfg.file_dir().unwrap_or(""), &self.file_langs().1);
-        }
-        self.file.out = out.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(name);
-        let (source, target) = self.file_langs();
-        let english = |c: &str| lang::by_code(c).map(|l| l.english.to_string()).unwrap_or_else(|| c.to_string());
-        let fallback = if target == self.cfg.primary_lang { &self.cfg.secondary_lang } else { &self.cfg.primary_lang };
-        let job = crate::doc::Job {
-            runner,
-            request: Request {
-                text: String::new(),
-                source_english: source.as_deref().map(english),
-                target_english: english(&target),
-                fallback_english: english(fallback),
-                part: None,
-                context: None,
-                segmented: false,
-                glossary: crate::glossary::parse(&self.cfg.glossary).0,
-            },
-            batch_chars: self.cfg.chunk_chars,
-            parallel: self.cfg.file_parallel,
-            timeout: Duration::from_secs(self.cfg.timeout_secs.max(5)),
-        };
-        self.file_cancel.kill();
-        self.file_cancel = Cancel::default();
-        let cancel = self.file_cancel.clone();
-        self.file.busy = true;
-        self.file.error = false;
-        self.file.result = None;
-        self.file.progress = (0, doc.segments.len());
-        self.file.started = Some(Instant::now());
-        self.file.message = format!("{} 번역 중… ({} → {}, 동시 {})", job.runner.name, source.as_deref().map(lang::label).unwrap_or("자동"), lang::label(&target), job.parallel.clamp(1, 8));
-        let gen = self.file.generation;
-        let tx = self.file_tx.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let t = Instant::now();
-            let ptx = tx.clone();
-            let pctx = ctx.clone();
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::doc::translate_file(&doc, &job, &out, &cancel, move |d, n| {
-                    let _ = ptx.send((gen, FileMsg::Progress(d, n)));
-                    crate::window::repaint_after(&pctx, Duration::ZERO);
-                })
-            }))
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("파일 번역 중 내부 오류가 났습니다")))
-            .map(|_| out);
-            let _ = tx.send((gen, FileMsg::Done(r, t.elapsed())));
-            crate::window::wake(&ctx);
-        });
-    }
-
-    fn file_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let mut pick: Option<std::path::PathBuf> = None;
-        let mut start = false;
-        let width = ui.available_width().min(720.0);
-        let side = ((ui.available_width() - width) / 2.0).max(0.0);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        ui.horizontal_top(|ui| {
-        ui.add_space(side);
-        ui.vertical(|ui| {
-            ui.set_width((width - ui.spacing().scroll.bar_width - 8.0).max(0.0));
-            theme::header(ui, "번역할 파일", "Word(.docx), PowerPoint(.pptx), PDF", |_| {});
-            theme::card(ui).show(ui, |ui| {
-                ui.set_width(ui.available_width().max(0.0));
-                ui.vertical_centered(|ui| {
-                    ui.add_space(12.0);
-                    match &self.file.path {
-                        Some(p) => {
-                            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                            ui.add(egui::Label::new(egui::RichText::new(name).strong()).truncate()).on_hover_text(p.display().to_string());
-                        }
-                        None => {
-                            ui.weak("파일을 창에 끌어 놓거나 고르세요");
-                        }
-                    }
-                    let label = if self.file.path.is_some() { "다른 파일 고르기…" } else { "파일 고르기…" };
-                    if ui.add_enabled(!self.file.busy, egui::Button::new(label)).clicked() {
-                        pick = rfd::FileDialog::new().set_title("번역할 파일").add_filter("문서 (docx, pptx, pdf)", &["docx", "pptx", "pdf"]).pick_file();
-                    }
-                    ui.add_space(4.0);
-                });
-            });
-            ui.add_space(4.0);
-            theme::header(ui, "저장할 곳", "", |_| {});
-            ui.add_enabled_ui(!self.file.busy, |ui| {
-                let mut save = ui.radio_value(&mut self.cfg.file_out_custom, false, "원본 파일과 같은 폴더").changed();
-                save |= ui.radio_value(&mut self.cfg.file_out_custom, true, "다른 폴더 지정").changed();
-                if self.cfg.file_out_custom {
-                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), theme::CONTROL_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("폴더 고르기…").clicked() {
-                            let mut dlg = rfd::FileDialog::new().set_title("번역한 파일을 저장할 폴더");
-                            if !self.cfg.file_out_dir.is_empty() {
-                                dlg = dlg.set_directory(&self.cfg.file_out_dir);
-                            }
-                            if let Some(d) = dlg.pick_folder() {
-                                self.cfg.file_out_dir = d.to_string_lossy().to_string();
-                                save = true;
-                            }
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add_space(22.0);
-                            if self.cfg.file_dir().is_none() {
-                                ui.colored_label(ui.visuals().error_fg_color, "폴더를 골라야 번역을 시작할 수 있습니다");
-                            } else {
-                                ui.add(egui::Label::new(&self.cfg.file_out_dir).truncate()).on_hover_text(&self.cfg.file_out_dir);
-                            }
-                        });
-                    });
-                }
-                if save {
-                    self.cfg.save();
-                }
-            });
-            if let Some(doc) = self.file.doc.clone() {
-                let (source, target) = self.file_langs();
-                ui.add_space(4.0);
-                let langs = format!("{} → {} (위쪽 줄의 언어 선택을 따릅니다)", source.as_deref().map(lang::label).unwrap_or("자동(알 수 없음)"), lang::label(&target));
-                theme::header(ui, "저장할 파일 이름", &langs, |_| {});
-                // 이름: 직접 바꾸지 않았으면 대상 언어와 폴더에 맞춰 정한다
-                let dir = self.cfg.file_dir().unwrap_or("").to_string();
-                let key = (target.clone(), dir);
-                if !self.file.busy && !self.file.out_custom && self.file.out_for.as_ref() != Some(&key) {
-                    let p = crate::doc::default_out_path(&doc.path, doc.kind, &key.1, &target);
-                    self.file.out = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    self.file.out_for = Some(key);
-                }
-                if ui.add_enabled(!self.file.busy, theme::field(&mut self.file.out).desired_width(f32::INFINITY)).changed() {
-                    self.file.out_custom = true;
-                }
-                if !doc.note.is_empty() {
-                    ui.weak(doc.note);
-                }
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if self.file.busy {
-                    if ui.button("중지").clicked() {
-                        self.file_cancel.kill();
-                    }
-                    let (d, n) = self.file.progress;
-                    ui.add(egui::ProgressBar::new(if n > 0 { d as f32 / n as f32 } else { 0.0 }).desired_width(ui.available_width()).desired_height(theme::CONTROL_H).corner_radius(6.0).text(format!("{d}/{n} 문단")));
-                    crate::window::repaint_after(ctx, Duration::from_millis(500));
-                } else {
-                    let ready = self.file.doc.as_ref().is_some_and(|d| !d.segments.is_empty()) && !self.file.loading;
-                    let folder = self.cfg.file_dir().is_some();
-                    let r = theme::primary(ui, ready && folder, "번역 시작");
-                    let r = if folder { r } else { r.on_disabled_hover_text("저장할 폴더를 먼저 고르세요") };
-                    if r.clicked() {
-                        start = true;
-                    }
-                    if let Some(p) = &self.file.result {
-                        if ui.button("파일 열기").clicked() {
-                            let _ = std::process::Command::new("explorer").arg(p).spawn();
-                        }
-                        if ui.button("폴더 열기").clicked() {
-                            let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
-                        }
-                    }
-                }
-            });
-        });
-        });
-        });
-        if let Some(p) = pick {
-            self.file_pick(ctx, p);
-        }
-        if start {
-            self.file_start(ctx);
-        }
-    }
 }
 
 fn pick_lang(ui: &mut egui::Ui, id: &str, value: &mut String) -> bool {
@@ -1465,17 +1137,18 @@ impl eframe::App for App {
             crate::window::hide();
         }
         self.poll(ctx);
-        self.poll_file();
+        self.poll_file(ctx);
         self.poll_img();
         // 창에 끌어 놓은 파일: 그림은 이미지 번역, 문서는 파일 번역으로
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
-        if let Some(p) = dropped.into_iter().next() {
-            if crate::picture::is_image(&p) {
-                self.tab = Tab::Image;
-                self.img_load_file(ctx, &p);
-            } else {
+        if !dropped.is_empty() {
+            let (images, files): (Vec<_>, Vec<_>) = dropped.into_iter().partition(|p| crate::picture::is_image(p));
+            if !files.is_empty() {
                 self.tab = Tab::File;
-                self.file_pick(ctx, p);
+                self.file_add(ctx, files);
+            } else if let Some(p) = images.first() {
+                self.tab = Tab::Image;
+                self.img_load_file(ctx, p);
             }
         }
         // 이미지 탭: 글 칸에 있지 않을 때 Ctrl+V는 클립보드의 그림 붙여넣기
