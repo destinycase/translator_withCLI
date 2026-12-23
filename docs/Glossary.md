@@ -51,7 +51,7 @@ CLI 번역기를 개선하거나 문제를 이야기할 때 같은 대상을 같
 | 파일 목록 | 파일 번역 탭에 넣은 파일들. 위에서부터 한 파일씩 번역한다 (`app/files.rs`의 `Files`) |
 | 저장할 곳 | 파일 번역 탭에서 고르는 저장 폴더. **원본 파일과 같은 폴더** 또는 **다른 폴더 지정** (설정 `file_out_custom`, `file_out_dir`) |
 | 서식 표시 | 파일 번역에서 문단 중간의 서식이 바뀌는 곳(`<g1>…</g1>`)과 글이 아닌 것의 자리(`<x1/>`)를 AI에 알리는 표시. 결과 파일에는 남지 않는다 (`rich.rs`) |
-| 동시 실행 | 파일 번역에서 문단 묶음을 CLI 여러 개로 함께 번역하는 것 (`file_parallel`, `translate_segments`) |
+| 한 파일을 나눠 동시에 번역할 수 | 한 파일의 문단 묶음을 몇 개씩 함께 번역할지 정하는 설정. 파일 여러 개를 함께 번역하는 것이 아니다 (`file_parallel`, `translate_segments`) |
 | 자동 실행 | Windows에 로그인할 때 트레이에서 시작하는 설정 (`autostart.rs`, `--hidden`) |
 | 트레이 상주 | 창을 닫아도 끝나지 않고 트레이로 숨는 것 (`close_to_tray`) |
 | 번역 기록 | 끝난 번역마다 남기는 한 줄. 이 PC에만 남는다 (`history.jsonl`, `history_max`, `history_days`) |

@@ -98,7 +98,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 | `chunk_parallel` | 긴 글에서 동시에 번역할 조각 수(기본 3, 1~8. 1이면 차례로) |
 | `glossary` | 용어집. 한 줄에 하나씩 `원문 = 번역`. 기본은 빈 글이라 판 번호를 올리지 않았다 |
 | `theme` | 테마. `system`(기본), `light`, `dark`. 모르는 값이면 `system`처럼 다룬다 |
-| `file_parallel` | 파일 번역에서 동시에 돌릴 CLI 수(기본 3, 1~8) |
+| `file_parallel` | 한 파일 안에서 동시에 번역할 문단 묶음 수(기본 3, 1~8). 화면 이름은 "한 파일을 나눠 동시에 번역할 수" |
 | `file_out_custom`, `file_out_dir` | 파일 번역 결과를 저장할 곳(파일 번역 탭에서 고름). 앞의 것이 거짓이면 원본 파일과 같은 폴더, 참이면 `file_out_dir`. 참인데 폴더가 비어 있으면 번역을 시작하지 않는다(`Config::file_dir`) |
 | `double_copy`, `double_copy_ms` | `Ctrl+C` 두 번 사용과 간격 |
 | `auto_translate`, `debounce_ms` | 자동 번역과 기다리는 시간 |

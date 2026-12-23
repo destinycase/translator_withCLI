@@ -824,10 +824,11 @@ impl App {
             theme::section(ui, "파일 번역", |ui| {
                 save |= num(
                     ui,
-                    "파일 번역 동시 실행",
+                    "한 파일을 나눠 동시에 번역할 수",
                     egui::DragValue::new(&mut self.cfg.file_parallel).range(1..=8),
-                    "파일을 번역할 때 CLI를 몇 개까지 함께 돌릴지. 많을수록 빠르지만 CLI 사용량을 빨리 쓰고 사용 한도에 걸리기 쉽습니다",
+                    "많을수록 긴 파일이 빨리 끝나지만, CLI 사용량을 빨리 쓰고 사용 한도에 걸리기 쉽습니다",
                 );
+                theme::note(ui, "파일은 한 번에 하나씩 번역합니다. 긴 파일은 여러 부분으로 나눠 이 수만큼 동시에 번역합니다.");
             });
             theme::section(ui, "번역 기록", |ui| {
                 if num(ui, "남길 번역 기록 수", egui::DragValue::new(&mut self.cfg.history_max).range(0..=5000), "0이면 기록을 남기지 않습니다") {

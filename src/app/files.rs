@@ -370,7 +370,7 @@ impl App {
         let cancel = self.file_cancel.clone();
         self.files.current = Some(id);
         self.files.progress = (0, doc.segments.len());
-        let text = format!("{} 번역 중… ({} → {}, 동시 {})", job.runner.name, source.as_deref().map(lang::label).unwrap_or("자동"), lang::label(&target), job.parallel.clamp(1, 8));
+        let text = format!("{} 번역 중… ({} → {}, 최대 {}부분 동시)", job.runner.name, source.as_deref().map(lang::label).unwrap_or("자동"), lang::label(&target), job.parallel.clamp(1, 8));
         self.files.note(text, false);
         let tx = self.file_tx.clone();
         let ctx = ctx.clone();
