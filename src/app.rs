@@ -44,6 +44,8 @@ struct ImgTr {
     drag_from: Option<egui::Pos2>,
     busy: bool,
     started: Option<Instant>,
+    /// 시작이나 중지 단추를 누른 때 (`settled`)
+    pressed: Option<Instant>,
     message: String,
     error: bool,
     original: String,
@@ -51,6 +53,12 @@ struct ImgTr {
     generation: u64,
     /// 번역이 끝나면 남길 기록. 언어는 끝난 뒤 읽은 글로 정한다
     pending: Option<history::Entry>,
+}
+
+/// 시작과 중지처럼 같은 자리에 번갈아 나오는 단추를 눌러도 되는지. 두 번 누르거나 Enter를 길게 눌러
+/// 바뀐 단추까지 눌리지 않게, 앞 단추를 누른 뒤 잠깐은 막는다
+fn settled(pressed: Option<Instant>) -> bool {
+    pressed.is_none_or(|t| t.elapsed() > Duration::from_millis(700))
 }
 
 /// 기본 창 오른쪽의 옆 패널. 한 번에 하나만 열리고, 모두 같은 자리와 너비를 쓴다
@@ -117,7 +125,10 @@ pub struct App {
     models_busy: bool,
     history: History,
     history_query: String,
-    history_clear_armed: bool,
+    /// **모두 지우기**를 한 번 누른 때. 잠시 뒤에 한 번 더 눌러야 지운다
+    history_clear_armed: Option<Instant>,
+    /// 목록에서 한 줄을 지운 때 (`may_remove`)
+    removed: Option<Instant>,
     /// 진행 중인 번역의 기록 거리(결과가 오면 채워서 남긴다)
     pending: Option<history::Entry>,
     quitting: bool,
@@ -235,7 +246,8 @@ impl App {
             models_busy: false,
             history,
             history_query: String::new(),
-            history_clear_armed: false,
+            history_clear_armed: None,
+            removed: None,
             pending: None,
             quitting: false,
             hwnd_set: false,
@@ -470,6 +482,8 @@ impl App {
                 Trigger::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    // 닫기는 다음에 그릴 때 처리된다. 숨은 창은 스스로 다시 그리지 않으므로 깨운다
+                    crate::window::wake(ctx);
                 }
             }
         }
@@ -522,12 +536,12 @@ impl App {
                         if !by_model.is_empty() {
                             rn.efforts_by_model = by_model;
                         }
-                        // "(기본 모델)"(빈 값)을 고른 경우는 그대로 둔다
-                        if !rn.model.is_empty() && !rn.models.contains(&rn.model) {
-                            rn.model = rn.models[0].clone();
-                        }
                         rn.fix_effort();
-                        let msg = format!("{} 모델 {}개를 받았습니다", rn.name, rn.models.len());
+                        let mut msg = format!("{} 모델 {}개를 받았습니다", rn.name, rn.models.len());
+                        // 고른 모델은 사용자가 바꿀 때까지 그대로 둔다
+                        if !rn.model.is_empty() && !rn.models.contains(&rn.model) {
+                            msg += &format!(" · 고른 모델({})은 목록에 없습니다. 번역이 안 되면 다른 모델을 고르세요", rn.model);
+                        }
                         self.say(msg, false);
                     }
                     self.cfg.save();
@@ -673,6 +687,15 @@ impl App {
     }
 
     /// 옆 패널: 번역 기록
+    /// 목록의 한 줄을 지워도 되는지. 지우면 다음 줄의 단추가 같은 자리로 올라오므로, 두 번 눌러 두 줄이 지워지지 않게 한다
+    fn may_remove(&mut self) -> bool {
+        let ok = self.removed.is_none_or(|t| t.elapsed() > Duration::from_millis(400));
+        if ok {
+            self.removed = Some(Instant::now());
+        }
+        ok
+    }
+
     fn history_panel(&mut self, ui: &mut egui::Ui) {
         let mut open = true;
         let mut load: Option<usize> = None;
@@ -684,10 +707,16 @@ impl App {
                 if ui.button("닫기").clicked() {
                     open = false;
                 }
-                let label = if self.history_clear_armed { "정말 모두 지우기" } else { "모두 지우기" };
-                if ui.add_enabled(!self.history.entries.is_empty(), egui::Button::new(label)).clicked() {
-                    clear = self.history_clear_armed;
-                    self.history_clear_armed = !self.history_clear_armed;
+                // 두 번 눌러 바로 지워지지 않게 잠깐 뒤부터 눌리고, 누르지 않고 두면 처음으로 돌아간다
+                self.history_clear_armed = self.history_clear_armed.filter(|t| t.elapsed() < Duration::from_secs(6));
+                let armed = self.history_clear_armed.is_some();
+                if armed {
+                    crate::window::repaint_after(ui.ctx(), Duration::from_millis(200));
+                }
+                let label = if armed { "정말 모두 지우기" } else { "모두 지우기" };
+                if ui.add_enabled(!self.history.entries.is_empty() && settled(self.history_clear_armed), egui::Button::new(label)).clicked() {
+                    clear = armed;
+                    self.history_clear_armed = (!armed).then(Instant::now);
                 }
             });
             ui.add(theme::field(&mut self.history_query).hint_text("찾기: 원문이나 번역문의 글, 파일 이름").desired_width(f32::INFINITY));
@@ -795,12 +824,14 @@ impl App {
             }
         }
         if let Some(i) = remove {
-            self.history.remove(i);
+            if self.may_remove() {
+                self.history.remove(i);
+            }
         }
         if clear {
             self.history.clear();
             self.chunk_cache.clear();
-            self.history_clear_armed = false;
+            self.history_clear_armed = None;
             self.say("번역 기록을 모두 지웠습니다".into(), false);
         }
     }
@@ -885,10 +916,8 @@ impl App {
                 theme::note(ui, "파일은 한 번에 하나씩 번역합니다. 긴 파일은 여러 부분으로 나눠 이 수만큼 동시에 번역합니다.");
             });
             theme::section(ui, "번역 기록", |ui| {
-                if num(ui, "남길 번역 기록 수", egui::DragValue::new(&mut self.cfg.history_max).range(0..=5000), "0이면 기록을 남기지 않습니다") {
-                    if self.cfg.history_max > 0 {
-                        self.history.trim(self.cfg.history_max);
-                    }
+                if num(ui, "남길 번역 기록 수", egui::DragValue::new(&mut self.cfg.history_max).range(0..=5000).update_while_editing(false), "0이면 기록을 남기지 않습니다. 줄이면 다음 번역을 남길 때부터 오래된 기록을 지웁니다") {
+                    // 값을 고치는 도중의 작은 수로 기록이 지워지지 않게 여기서는 줄이지 않는다
                     save = true;
                 }
                 save |= num(
@@ -1119,7 +1148,7 @@ impl App {
                     });
                 }
             });
-            if let Some(i) = remove {
+            if let Some(i) = remove.filter(|_| self.may_remove()) {
                 self.glossary_rows.remove(i);
                 rows_changed = true;
                 save = true;
@@ -1190,6 +1219,9 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) && self.cfg.close_to_tray && !self.quitting && self._tray.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             crate::window::hide();
+            if std::mem::take(&mut self.glossary_dirty) {
+                self.cfg.save();
+            }
         }
         self.poll(ctx);
         self.poll_file(ctx);
@@ -1561,7 +1593,9 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.img.busy {
-                    if ui.button("중지").clicked() {
+                    let stop = ui.push_id("stop", |ui| ui.add_enabled(settled(self.img.pressed), egui::Button::new("중지"))).inner;
+                    if stop.clicked() {
+                        self.img.pressed = Some(Instant::now());
                         self.img_cancel.kill();
                         self.img.busy = false;
                         self.img.generation += 1;
@@ -1570,7 +1604,12 @@ impl App {
                     crate::window::repaint_after(ctx, Duration::from_millis(200));
                 } else {
                     let label = if self.img.sel.is_some() { "고른 영역 번역" } else { "그림 전체 번역" };
-                    if theme::primary(ui, has && can_image, label).clicked() {
+                    let ready = settled(self.img.pressed);
+                    if !ready {
+                        crate::window::repaint_after(ctx, Duration::from_millis(200));
+                    }
+                    if theme::primary(ui, has && can_image && ready, label).clicked() {
+                        self.img.pressed = Some(Instant::now());
                         self.img_start(ctx);
                     }
                 }

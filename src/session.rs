@@ -452,12 +452,12 @@ fn translate_inner(r: &Runner, prompt: &str, timeout: Duration, cancel: &Cancel,
 
 /// 프로그램이 갑자기 끝나도 띄워 둔 CLI가 남지 않게, 닫히면 안의 프로세스를 끝내는 작업 묶음에 넣는다.
 #[cfg(windows)]
-struct Job(windows_sys::Win32::Foundation::HANDLE);
+pub(crate) struct Job(windows_sys::Win32::Foundation::HANDLE);
 #[cfg(windows)]
 unsafe impl Send for Job {}
 #[cfg(windows)]
 impl Job {
-    fn attach(child: &Child) -> Self {
+    pub(crate) fn attach(child: &Child) -> Self {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::*;
         unsafe {

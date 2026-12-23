@@ -63,6 +63,8 @@ pub struct Doc {
     paras: Vec<(usize, Para)>,
     /// pdf를 Word로 바꾼 docx의 내용. 있으면 이것을 원본으로 삼는다
     base: Option<Vec<u8>>,
+    /// 읽을 때의 원본 상태(고친 때, 크기). 그 뒤 원본이 바뀌었는지 볼 때 쓴다
+    stamp: Option<Stamp>,
     /// 화면에 보일 설명 (pdf를 어떻게 읽었는지)
     pub note: &'static str,
     /// 글만 꺼낸 pdf: 쪽마다 몇 번째 문단에서 시작하는지
@@ -70,6 +72,19 @@ pub struct Doc {
 }
 
 pub fn load(path: &Path) -> Result<Doc> {
+    // 읽는 동안 바뀐 것도 알 수 있게 읽기 전에 본다
+    let stamp = stamp(path);
+    Ok(Doc { stamp, ..load_kind(path)? })
+}
+
+type Stamp = (std::time::SystemTime, u64);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+fn load_kind(path: &Path) -> Result<Doc> {
     let kind = Kind::of(path).ok_or_else(|| anyhow!("지원하는 파일이 아닙니다 (docx, pptx, pdf)"))?;
     match kind {
         Kind::Pdf => load_pdf(path),
@@ -134,7 +149,7 @@ fn load_office(f: impl ReadSeek, path: &Path, kind: Kind) -> Result<Doc> {
         }
         parts.push((name, xml));
     }
-    Ok(Doc { kind, path: path.to_path_buf(), segments, parts, paras, base: None, note: "", page_starts: vec![] })
+    Ok(Doc { kind, path: path.to_path_buf(), segments, parts, paras, base: None, stamp: None, note: "", page_starts: vec![] })
 }
 
 /// 글자(문자)가 하나라도 있어야 번역한다. 숫자·기호뿐인 칸은 그대로 둔다.
@@ -273,7 +288,7 @@ fn load_pdf_text(path: &Path) -> Result<Doc> {
     if segments.iter().all(|s| !needs_translation(s)) {
         bail!("PDF에서 글을 찾지 못했습니다 (그림으로 된 스캔 문서는 번역할 수 없습니다)");
     }
-    Ok(Doc { kind: Kind::Pdf, path: path.to_path_buf(), segments, parts: vec![], paras: vec![], base: None, note: "", page_starts })
+    Ok(Doc { kind: Kind::Pdf, path: path.to_path_buf(), segments, parts: vec![], paras: vec![], base: None, stamp: None, note: "", page_starts })
 }
 
 /// 쪽의 글을 빈 줄 기준으로 문단으로 나누고, 문단 안의 줄바꿈은 이어 붙인다.
@@ -322,7 +337,13 @@ fn pdf_paragraphs(page: &str) -> Vec<String> {
 // ---------- 쓰기 ----------
 
 /// 번역한 글(`translated[i]`는 `segments[i]`의 번역)로 새 파일을 만든다.
-pub fn write(doc: &Doc, translated: &[String], out: &Path) -> Result<()> {
+#[cfg(test)]
+fn write(doc: &Doc, translated: &[String], out: &Path) -> Result<()> {
+    write_from(doc, translated, out, None)
+}
+
+/// `original`: 미리 읽어 둔 원본의 내용. 없으면 원본 파일을 다시 연다
+fn write_from(doc: &Doc, translated: &[String], out: &Path, original: Option<&[u8]>) -> Result<()> {
     if translated.len() != doc.segments.len() {
         bail!("번역한 문단 수가 맞지 않습니다");
     }
@@ -330,7 +351,7 @@ pub fn write(doc: &Doc, translated: &[String], out: &Path) -> Result<()> {
     let tmp = out.with_extension(format!("{}.part", doc.kind.out_ext()));
     let r = match doc.kind {
         Kind::Pdf if doc.base.is_none() => write_pdf_as_docx(doc, translated, &tmp),
-        _ => write_office(doc, translated, &tmp),
+        _ => write_office(doc, translated, &tmp, original),
     };
     if let Err(e) = r {
         let _ = std::fs::remove_file(&tmp);
@@ -398,7 +419,7 @@ impl Render<'_> {
     }
 }
 
-fn write_office(doc: &Doc, translated: &[String], out: &Path) -> Result<()> {
+fn write_office(doc: &Doc, translated: &[String], out: &Path, original: Option<&[u8]>) -> Result<()> {
     let new_parts: Vec<(String, String)> = doc
         .parts
         .iter()
@@ -411,7 +432,7 @@ fn write_office(doc: &Doc, translated: &[String], out: &Path) -> Result<()> {
         })
         .collect();
 
-    let src: Box<dyn ReadSeek + '_> = match &doc.base {
+    let src: Box<dyn ReadSeek + '_> = match doc.base.as_deref().or(original) {
         Some(b) => Box::new(std::io::Cursor::new(b)),
         None => Box::new(std::fs::File::open(&doc.path).with_context(|| format!("원본을 다시 열지 못했습니다: {}", doc.path.display()))?),
     };
@@ -499,11 +520,18 @@ pub fn default_out_path(src: &Path, kind: Kind, out_dir: &str, lang: &str) -> Pa
     p
 }
 
+impl Doc {
+    /// 읽은 뒤 원본이 바뀌었는지(없어진 것도 포함)
+    pub fn is_stale(&self) -> bool {
+        self.stamp.is_some() && stamp(&self.path) != self.stamp
+    }
+}
+
 #[cfg(test)]
 impl Doc {
     /// 시험용: 내용 없는 문서
     pub fn empty(path: PathBuf) -> Self {
-        Doc { kind: Kind::Docx, path, segments: vec![], parts: vec![], paras: vec![], base: None, note: "", page_starts: vec![] }
+        Doc { kind: Kind::Docx, path, segments: vec![], parts: vec![], paras: vec![], base: None, stamp: None, note: "", page_starts: vec![] }
     }
 }
 
@@ -550,8 +578,13 @@ pub fn translate_file(doc: &Doc, job: &Job, out: &Path, cancel: &crate::runner::
     if same_file(out, &doc.path) {
         bail!("원본과 같은 파일에는 저장할 수 없습니다");
     }
+    // 번역하는 동안 원본을 고치거나 옮겨도 읽은 때의 글과 그림이 짝이 맞게, 원본을 미리 읽어 둔다
+    let original = match doc.kind {
+        Kind::Pdf => None,
+        _ => Some(std::fs::read(&doc.path).with_context(|| format!("파일을 열지 못했습니다: {}", doc.path.display()))?),
+    };
     let t = crate::runner::translate_segments(&job.runner, &job.request, &doc.segments, job.batch_chars, job.parallel, job.timeout, cancel, progress)?;
-    write(doc, &t, out)
+    write_from(doc, &t, out, original.as_deref())
 }
 
 /// 같은 파일인지 (Windows는 대소문자·경로 표기를 가리지 않으므로 실제 경로로 비교)
@@ -604,6 +637,26 @@ mod tests {
         assert!(same_file(&upper, &f));
         assert!(!same_file(&d.join("other.docx"), &f));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn notices_a_changed_original_and_keeps_what_was_read() {
+        let dir = std::env::temp_dir().join(format!("tw-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, out) = (dir.join("a.docx"), dir.join("b.docx"));
+        let body = |t: &str| format!("<w:document><w:body><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:body></w:document>");
+        make_zip(&src, &[("word/document.xml", &body("One")), ("word/media/x.bin", "OLD")]);
+        let doc = load(&src).unwrap();
+        assert!(!doc.is_stale());
+        // 번역하는 동안 원본이 바뀌어도 미리 읽어 둔 것으로 만든다
+        let original = std::fs::read(&src).unwrap();
+        make_zip(&src, &[("word/document.xml", &body("One and two")), ("word/media/x.bin", "NEW IMAGE")]);
+        assert!(doc.is_stale());
+        write_from(&doc, &["하나".into()], &out, Some(&original)).unwrap();
+        assert!(read_part(&out, "word/document.xml").contains("하나") && read_part(&out, "word/media/x.bin") == "OLD");
+        std::fs::remove_file(&src).unwrap();
+        assert!(doc.is_stale(), "없어진 것도 바뀐 것이다");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

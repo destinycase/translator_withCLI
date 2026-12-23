@@ -269,6 +269,9 @@ fn translate_partial(r: &Runner, req: &Request, timeout: Duration, cancel: &Canc
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = c.spawn().with_context(|| format!("{} 실행 실패", r.name))?;
+    // 번역기가 끝나면 함께 꺼지게 묶는다. 그러지 않으면 하던 요청을 계속해 사용량을 쓴다
+    #[cfg(windows)]
+    let _job = crate::session::Job::attach(&child);
     *cancel.pid.lock().unwrap() = Some(child.id());
     if cancel.is_cancelled() {
         kill_tree(child.id());
@@ -837,6 +840,9 @@ pub fn translate_image(r: &Runner, req: &Request, png: &[u8], timeout: Duration,
     let mut c = command_for(program, args)?;
     c.current_dir(work_dir()).envs(&r.env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().with_context(|| format!("{} 실행 실패", r.name))?;
+    // 번역기가 끝나면 함께 꺼지게 묶는다. 그러지 않으면 하던 요청을 계속해 사용량을 쓴다
+    #[cfg(windows)]
+    let _job = crate::session::Job::attach(&child);
     *cancel.pid.lock().unwrap() = Some(child.id());
     if cancel.is_cancelled() {
         kill_tree(child.id());
@@ -956,10 +962,13 @@ pub fn fetch_models(r: &Runner) -> Result<(Vec<String>, std::collections::BTreeM
     let (program, args) = r.models_cmd.split_first().ok_or_else(|| anyhow!("이 CLI에는 모델 목록 명령이 없습니다"))?;
     let mut child = command_for(program, args)?
         .current_dir(work_dir())
+        .envs(&r.env)
         .stdin(if r.models_format == "claude_json" { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
+    #[cfg(windows)]
+    let _job = crate::session::Job::attach(&child);
     let out = read_all(child.stdout.take().unwrap());
     if let Some(mut i) = child.stdin.take() {
         // 시작 요청만 보내고 닫으면, 답(쓸 수 있는 모델이 들어 있다)을 주고 끝난다

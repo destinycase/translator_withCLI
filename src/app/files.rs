@@ -57,6 +57,10 @@ pub(super) struct Files {
     reading: Option<u64>,
     progress: (usize, usize),
     started: Option<Instant>,
+    /// 시작이나 중지 단추를 누른 때 (`settled`)
+    pressed: Option<Instant>,
+    /// 시작한 뒤 끝낸 파일 수
+    finished: usize,
     /// 지금 번역하는 파일이 끝나면 남길 기록
     pending: Option<history::Entry>,
     pub message: String,
@@ -65,7 +69,14 @@ pub(super) struct Files {
 
 /// 파일을 그 형식의 프로그램으로 연다. 파일이 없으면 거짓
 pub(super) fn open_file(p: &Path) -> bool {
-    p.is_file() && std::process::Command::new("explorer").arg(p).spawn().is_ok()
+    if !p.is_file() {
+        return false;
+    }
+    let mut c = std::process::Command::new("explorer");
+    // 빈칸이 없어도 따옴표로 감싸야 쉼표가 든 경로를 연다
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::raw_arg(&mut c, format!("\"{}\"", p.display()));
+    c.spawn().is_ok()
 }
 
 /// 탐색기에서 폴더를 열고 그 파일을 고른다. 파일이 없으면 폴더만 연다. 폴더도 없으면 거짓
@@ -166,6 +177,7 @@ impl Files {
             }
         }
         self.active = true;
+        self.finished = 0;
         self.started = Some(Instant::now());
     }
 
@@ -182,8 +194,11 @@ impl Files {
             return;
         }
         self.active = false;
-        let (done, fail) = (self.count(Step::Done), self.count(Step::Fail));
+        let (done, fail) = (self.finished, self.count(Step::Fail));
         let secs = self.started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+        if done + fail == 0 {
+            return self.note("번역할 파일이 남지 않았습니다", false);
+        }
         let text = if fail > 0 { format!("완료 {done}개 · 실패 {fail}개 · {secs:.1}초") } else { format!("파일 {done}개 완료 · {secs:.1}초") };
         self.note(text, fail > 0);
     }
@@ -268,6 +283,7 @@ impl App {
                                 let e = history::Entry { time: history::now(), output: p.to_string_lossy().to_string(), ..e };
                                 self.history.add(e, self.cfg.history_max);
                             }
+                            self.files.finished += 1;
                             if let Some(i) = self.files.get(id) {
                                 i.step = Step::Done;
                                 i.text = format!("완료 · {:.1}초", took.as_secs_f32());
@@ -302,6 +318,10 @@ impl App {
 
     /// 할 일이 있으면 다음 파일을 읽거나 번역하기 시작한다
     fn file_pump(&mut self, ctx: &egui::Context) {
+        // 이름이 잘못된 파일 등은 바로 실패하므로 시작되는 파일이 나올 때까지 본다
+        while let Some(id) = self.files.next_run() {
+            self.file_run(ctx, id);
+        }
         if let Some(id) = self.files.next_read() {
             self.files.reading = Some(id);
             let path = self.files.get(id).map(|i| i.path.clone()).unwrap_or_default();
@@ -318,17 +338,14 @@ impl App {
                 crate::window::wake(&ctx);
             });
         }
-        // 이름이 잘못된 파일 등은 바로 실패하므로 시작되는 파일이 나올 때까지 본다
-        while let Some(id) = self.files.next_run() {
-            self.file_run(ctx, id);
-        }
         self.files.finish_if_empty();
     }
 
     /// 이름을 직접 바꾸지 않았으면 대상 언어와 폴더에 맞춰 정한다
     fn file_set_name(&mut self, id: u64) {
         let Some(dir) = self.cfg.file_dir().map(str::to_string) else { return };
-        let Some(det) = self.files.get(id).map(|i| i.detected) else { return };
+        // 번역 중인 파일의 이름은 시작할 때 정한 그대로 보인다
+        let Some(det) = self.files.get(id).filter(|i| i.step != Step::Run).map(|i| i.detected) else { return };
         let key = (self.file_langs(det).1, dir);
         let Some(i) = self.files.get(id) else { return };
         if i.out_custom || i.out_for.as_ref() == Some(&key) {
@@ -350,6 +367,11 @@ impl App {
         if !set.is_empty() && !Path::new(&set).is_dir() {
             self.files.active = false;
             self.files.note(format!("저장할 폴더가 없습니다: {set}"), true);
+            return;
+        }
+        // 목록에 넣은 뒤 원본을 고쳤으면 다시 읽는다(읽고 나면 `file_pump`가 이어서 번역한다)
+        if let Some(i) = self.files.get(id).filter(|i| i.doc.as_ref().is_some_and(|d| d.is_stale())) {
+            i.doc = None;
             return;
         }
         self.file_set_name(id);
@@ -454,7 +476,11 @@ impl App {
             });
         });
         match ask {
-            Some(Ask::Remove(id)) => self.files.items.retain(|i| i.id != id),
+            Some(Ask::Remove(id)) => {
+                if self.may_remove() {
+                    self.files.items.retain(|i| i.id != id);
+                }
+            }
             Some(Ask::Again(id)) => {
                 if let Some(i) = self.files.get(id) {
                     i.step = Step::Wait;
@@ -473,11 +499,11 @@ impl App {
 
     fn file_run_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.files.active || self.files.current.is_some() {
-            // 시작 단추와 같은 자리에 나온다. 두 번 누르거나 Enter를 길게 눌러 시작하자마자 멈추지 않게,
-            // 단추의 id를 따로 두고(키보드 초점을 이어받지 않는다) 잠깐은 눌리지 않게 한다
-            let settled = self.files.started.is_none_or(|t| t.elapsed() > Duration::from_millis(700));
+            // 시작 단추와 같은 자리에 나오므로 단추의 id를 따로 둔다(키보드 초점을 이어받지 않는다)
+            let settled = settled(self.files.pressed);
             let stop = ui.push_id("stop", |ui| ui.add_enabled(self.files.active && settled, egui::Button::new("중지"))).inner;
             if stop.on_hover_text("번역하던 파일을 멈춥니다. 기다리는 파일은 목록에 남습니다").clicked() {
+                self.files.pressed = Some(Instant::now());
                 self.file_stop();
             }
             let (d, n) = self.files.progress;
@@ -491,12 +517,17 @@ impl App {
         }
         let left = self.files.items.len() - self.files.count(Step::Done);
         let folder = self.cfg.file_dir().is_some();
-        let r = theme::primary(ui, left > 0 && folder, "번역 시작");
+        let ready = settled(self.files.pressed);
+        if !ready {
+            crate::window::repaint_after(ctx, Duration::from_millis(200));
+        }
+        let r = theme::primary(ui, left > 0 && folder && ready, "번역 시작");
         let r = if folder { r } else { r.on_disabled_hover_text("저장할 폴더를 먼저 고르세요") };
         if left > 0 {
             ui.weak(format!("번역할 파일 {left}개"));
         }
         if r.clicked() {
+            self.files.pressed = Some(Instant::now());
             self.files.start();
             self.file_pump(ctx);
         }
@@ -717,7 +748,10 @@ mod tests {
         f.items[2].step = Step::Stop;
         f.finish_if_empty();
         assert!(!f.active && f.error && f.message.contains("실패 1개"));
+        // 다시 시작하면 앞서 끝난 파일은 세지 않는다
+        f.finished = 1;
         f.start();
+        assert_eq!(f.finished, 0);
         assert_eq!(f.items.iter().map(|i| i.step).collect::<Vec<_>>(), [Step::Done, Step::Wait, Step::Wait]);
     }
 }
