@@ -499,6 +499,19 @@ pub fn default_out_path(src: &Path, kind: Kind, out_dir: &str, lang: &str) -> Pa
     p
 }
 
+/// 사용자가 적은 파일 이름을 다듬는다: 앞뒤 공백을 빼고, 확장자가 없으면 붙인다. 파일 이름으로 쓸 수 없으면 None
+pub fn out_name(name: &str, kind: Kind) -> Option<String> {
+    let name = name.trim().trim_end_matches('.');
+    if name.is_empty() || name.chars().any(|c| c.is_control() || "\\/:*?\"<>|".contains(c)) {
+        return None;
+    }
+    let ext = format!(".{}", kind.out_ext());
+    if name.to_lowercase().ends_with(&ext) {
+        return (name.len() > ext.len()).then(|| name.to_string());
+    }
+    Some(format!("{name}{ext}"))
+}
+
 /// 파일 번역 한 번에 필요한 값
 pub struct Job {
     pub runner: crate::config::Runner,
@@ -561,6 +574,16 @@ mod tests {
         let mut s = String::new();
         z.by_name(name).unwrap().read_to_string(&mut s).unwrap();
         s
+    }
+
+    #[test]
+    fn out_name_checks() {
+        assert_eq!(out_name(" report_ko ", Kind::Pdf).as_deref(), Some("report_ko.docx"));
+        assert_eq!(out_name("Report.PPTX", Kind::Pptx).as_deref(), Some("Report.PPTX"));
+        assert_eq!(out_name("v1.2", Kind::Docx).as_deref(), Some("v1.2.docx"));
+        for bad in ["", "  ", ".docx", "a/b", "C:\\x", "a?"] {
+            assert_eq!(out_name(bad, Kind::Docx), None, "{bad}");
+        }
     }
 
     #[test]

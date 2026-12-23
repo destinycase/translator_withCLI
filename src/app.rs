@@ -64,11 +64,14 @@ struct FileTr {
     loading: bool,
     doc: Option<Arc<crate::doc::Doc>>,
     detected: Option<(&'static str, f64)>,
+    /// 저장할 파일 이름 (폴더는 설정의 `file_dir`)
     out: String,
-    /// 저장 경로를 사용자가 직접 바꿈 (언어가 바뀌어도 그대로 둔다)
+    /// 파일 이름을 사용자가 직접 바꿈 (언어나 폴더가 바뀌어도 그대로 둔다)
     out_custom: bool,
-    /// 저장 경로를 정한 대상 언어
-    out_lang: String,
+    /// 파일 이름을 정할 때의 대상 언어와 폴더
+    out_for: Option<(String, String)>,
+    /// 이 파일을 번역해 만든 결과. 다시 번역하면 이 파일은 덮어쓴다
+    made: Option<std::path::PathBuf>,
     busy: bool,
     progress: (usize, usize),
     started: Option<Instant>,
@@ -859,23 +862,6 @@ impl App {
                     egui::DragValue::new(&mut self.cfg.file_parallel).range(1..=8),
                     "파일을 번역할 때 CLI를 몇 개까지 함께 돌릴지. 많을수록 빠르지만 CLI 사용량을 빨리 쓰고 사용 한도에 걸리기 쉽습니다",
                 );
-                theme::row(ui, "파일 저장 폴더", |ui| {
-                    if ui.button("바꾸기…").clicked() {
-                        if let Some(d) = rfd::FileDialog::new().set_title("번역한 파일을 저장할 폴더").pick_folder() {
-                            self.cfg.file_out_dir = d.to_string_lossy().to_string();
-                            save = true;
-                        }
-                    }
-                });
-                if self.cfg.file_out_dir.is_empty() {
-                    theme::note(ui, "원본 파일이 있는 폴더에 저장합니다.");
-                } else {
-                    theme::note(ui, &self.cfg.file_out_dir);
-                    if ui.button("원본 폴더로").clicked() {
-                        self.cfg.file_out_dir.clear();
-                        save = true;
-                    }
-                }
             });
             theme::section(ui, "번역 기록", |ui| {
                 if num(ui, "남길 번역 기록 수", egui::DragValue::new(&mut self.cfg.history_max).range(0..=5000), "0이면 기록을 남기지 않습니다") {
@@ -1209,6 +1195,7 @@ impl App {
                         Ok(p) => {
                             self.file.message = format!("완료 · {:.1}초 · {}", took.as_secs_f32(), p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
                             self.file.error = false;
+                            self.file.made = Some(p.clone());
                             self.file.result = Some(p);
                         }
                         Err(_) if self.file_cancel.is_cancelled() => {
@@ -1228,22 +1215,35 @@ impl App {
     fn file_start(&mut self, ctx: &egui::Context) {
         let Some(doc) = self.file.doc.clone() else { return };
         let Some(runner) = self.cfg.runner().cloned() else { return };
-        if self.file.out.trim().is_empty() {
+        // 저장할 폴더를 지정하기로 하고 정하지 않았으면 시작하지 않는다(단추도 눌리지 않는다)
+        let Some(dir) = self.cfg.file_dir().map(str::to_string) else { return };
+        let dir = if dir.is_empty() { doc.path.parent().map(|p| p.to_path_buf()).unwrap_or_default() } else { std::path::PathBuf::from(dir) };
+        if !dir.as_os_str().is_empty() && !dir.is_dir() {
+            self.file.message = format!("저장할 폴더가 없습니다: {}", dir.display());
+            self.file.error = true;
             return;
         }
-        let out = std::path::PathBuf::from(self.file.out.trim());
-        if let Some(dir) = out.parent() {
-            if !dir.as_os_str().is_empty() && !dir.exists() {
-                self.file.message = format!("저장할 폴더가 없습니다: {}", dir.display());
-                self.file.error = true;
-                return;
-            }
-        }
+        let Some(name) = crate::doc::out_name(&self.file.out, doc.kind) else {
+            self.file.message = "파일 이름을 확인하세요. 비어 있거나 쓸 수 없는 글자(\\ / : * ? \" < > |)가 있습니다".into();
+            self.file.error = true;
+            return;
+        };
+        let mut out = dir.join(&name);
         if crate::doc::same_file(&out, &doc.path) {
             self.file.message = "원본과 같은 파일에는 저장할 수 없습니다".into();
             self.file.error = true;
             return;
         }
+        // 다른 파일을 덮어쓰지 않는다. 방금 이 파일을 번역해 만든 결과는 다시 써도 된다
+        if out.exists() && self.file.made.as_ref() != Some(&out) {
+            if self.file.out_custom {
+                self.file.message = format!("같은 이름의 파일이 이미 있습니다: {name}. 파일 이름을 바꾸세요");
+                self.file.error = true;
+                return;
+            }
+            out = crate::doc::default_out_path(&doc.path, doc.kind, self.cfg.file_dir().unwrap_or(""), &self.file_langs().1);
+        }
+        self.file.out = out.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(name);
         let (source, target) = self.file_langs();
         let english = |c: &str| lang::by_code(c).map(|l| l.english.to_string()).unwrap_or_else(|| c.to_string());
         let fallback = if target == self.cfg.primary_lang { &self.cfg.secondary_lang } else { &self.cfg.primary_lang };
@@ -1323,40 +1323,55 @@ impl App {
                     ui.add_space(4.0);
                 });
             });
-            if self.file.doc.is_some() {
+            ui.add_space(4.0);
+            theme::header(ui, "저장할 곳", "", |_| {});
+            ui.add_enabled_ui(!self.file.busy, |ui| {
+                let mut save = ui.radio_value(&mut self.cfg.file_out_custom, false, "원본 파일과 같은 폴더").changed();
+                save |= ui.radio_value(&mut self.cfg.file_out_custom, true, "다른 폴더 지정").changed();
+                if self.cfg.file_out_custom {
+                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), theme::CONTROL_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("폴더 고르기…").clicked() {
+                            let mut dlg = rfd::FileDialog::new().set_title("번역한 파일을 저장할 폴더");
+                            if !self.cfg.file_out_dir.is_empty() {
+                                dlg = dlg.set_directory(&self.cfg.file_out_dir);
+                            }
+                            if let Some(d) = dlg.pick_folder() {
+                                self.cfg.file_out_dir = d.to_string_lossy().to_string();
+                                save = true;
+                            }
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add_space(22.0);
+                            if self.cfg.file_dir().is_none() {
+                                ui.colored_label(ui.visuals().error_fg_color, "폴더를 골라야 번역을 시작할 수 있습니다");
+                            } else {
+                                ui.add(egui::Label::new(&self.cfg.file_out_dir).truncate()).on_hover_text(&self.cfg.file_out_dir);
+                            }
+                        });
+                    });
+                }
+                if save {
+                    self.cfg.save();
+                }
+            });
+            if let Some(doc) = self.file.doc.clone() {
                 let (source, target) = self.file_langs();
                 ui.add_space(4.0);
                 let langs = format!("{} → {} (위쪽 줄의 언어 선택을 따릅니다)", source.as_deref().map(lang::label).unwrap_or("자동(알 수 없음)"), lang::label(&target));
-                theme::header(ui, "저장할 곳", &langs, |_| {});
-                // 저장 경로: 직접 바꾸지 않았으면 대상 언어에 맞춰 정한다
-                if let Some(doc) = &self.file.doc {
-                    if !self.file.out_custom && self.file.out_lang != target {
-                        self.file.out = crate::doc::default_out_path(&doc.path, doc.kind, &self.cfg.file_out_dir, &target).to_string_lossy().to_string();
-                        self.file.out_lang = target.clone();
-                    }
+                theme::header(ui, "저장할 파일 이름", &langs, |_| {});
+                // 이름: 직접 바꾸지 않았으면 대상 언어와 폴더에 맞춰 정한다
+                let dir = self.cfg.file_dir().unwrap_or("").to_string();
+                let key = (target.clone(), dir);
+                if !self.file.busy && !self.file.out_custom && self.file.out_for.as_ref() != Some(&key) {
+                    let p = crate::doc::default_out_path(&doc.path, doc.kind, &key.1, &target);
+                    self.file.out = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    self.file.out_for = Some(key);
                 }
-                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), theme::CONTROL_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(!self.file.busy, egui::Button::new("바꾸기…")).clicked() {
-                        let cur = std::path::PathBuf::from(&self.file.out);
-                        let ext = self.file.doc.as_ref().map(|d| d.kind.out_ext()).unwrap_or("docx");
-                        let mut dlg = rfd::FileDialog::new().set_title("번역한 파일 저장").add_filter(ext, &[ext]);
-                        if let Some(d) = cur.parent() {
-                            dlg = dlg.set_directory(d);
-                        }
-                        if let Some(n) = cur.file_name() {
-                            dlg = dlg.set_file_name(n.to_string_lossy());
-                        }
-                        if let Some(p) = dlg.save_file() {
-                            self.file.out = p.to_string_lossy().to_string();
-                            self.file.out_custom = true;
-                        }
-                    }
-                    if ui.add_enabled(!self.file.busy, theme::field(&mut self.file.out).desired_width(f32::INFINITY)).changed() {
-                        self.file.out_custom = true;
-                    }
-                });
-                if let Some(d) = self.file.doc.as_ref().filter(|d| !d.note.is_empty()) {
-                    ui.weak(d.note);
+                if ui.add_enabled(!self.file.busy, theme::field(&mut self.file.out).desired_width(f32::INFINITY)).changed() {
+                    self.file.out_custom = true;
+                }
+                if !doc.note.is_empty() {
+                    ui.weak(doc.note);
                 }
             }
             ui.add_space(4.0);
@@ -1370,7 +1385,10 @@ impl App {
                     crate::window::repaint_after(ctx, Duration::from_millis(500));
                 } else {
                     let ready = self.file.doc.as_ref().is_some_and(|d| !d.segments.is_empty()) && !self.file.loading;
-                    if theme::primary(ui, ready, "번역 시작").clicked() {
+                    let folder = self.cfg.file_dir().is_some();
+                    let r = theme::primary(ui, ready && folder, "번역 시작");
+                    let r = if folder { r } else { r.on_disabled_hover_text("저장할 폴더를 먼저 고르세요") };
+                    if r.clicked() {
                         start = true;
                     }
                     if let Some(p) = &self.file.result {

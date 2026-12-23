@@ -121,7 +121,9 @@ pub struct Config {
     pub chunk_parallel: usize,
     /// 파일 번역: 동시에 돌릴 CLI 수 (1~8)
     pub file_parallel: usize,
-    /// 파일 번역: 결과를 저장할 폴더. 비면 원본 파일이 있는 폴더
+    /// 파일 번역: 참이면 지정한 폴더(file_out_dir)에, 거짓이면 원본 파일과 같은 폴더에 저장
+    pub file_out_custom: bool,
+    /// 파일 번역: 지정한 폴더. 원본 폴더로 바꿔도 남겨 두어 다시 고를 때 쓴다
     pub file_out_dir: String,
     /// 용어집. 한 줄에 하나씩 `원문 = 번역`
     pub glossary: String,
@@ -133,7 +135,7 @@ pub struct Config {
 static SAVE_BLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LOAD_WARNING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-pub const CONFIG_VERSION: u32 = 11;
+pub const CONFIG_VERSION: u32 = 12;
 
 /// Antigravity가 번역 중에 명령 실행·파일 읽고 쓰기·MCP·웹 도구를 쓰지 못하게 하는 이번 실행만의 설정.
 /// (`--mode plan`, `--sandbox`로는 막히지 않았다. 사용자의 agy 설정 파일에는 저장되지 않는다.)
@@ -281,6 +283,7 @@ impl Default for Config {
             chunk_context_chars: 500,
             chunk_parallel: 3,
             file_parallel: 3,
+            file_out_custom: false,
             file_out_dir: String::new(),
             glossary: String::new(),
             theme: "system".into(),
@@ -448,7 +451,20 @@ impl Config {
                 }
             }
         }
+        // 판 12: 저장할 곳을 고르는 항목(file_out_custom)을 더했다. 폴더를 정해 두었던 경우 그대로 쓴다
+        if self.config_version < 12 {
+            self.file_out_custom = !self.file_out_dir.trim().is_empty();
+        }
         self.config_version = CONFIG_VERSION;
+    }
+
+    /// 파일 번역 결과를 저장할 폴더. 빈 글이면 원본 파일과 같은 폴더, None이면 지정하기로 하고 아직 정하지 않은 것
+    pub fn file_dir(&self) -> Option<&str> {
+        match (self.file_out_custom, self.file_out_dir.trim()) {
+            (false, _) => Some(""),
+            (true, "") => None,
+            (true, dir) => Some(dir),
+        }
     }
 
     pub fn save(&self) {
@@ -586,6 +602,22 @@ mod tests {
         // 띄워 두기도 도구 없이
         let i = claude_session_cmd().iter().position(|a| a == "--tools").unwrap();
         assert_eq!(claude_session_cmd()[i + 1], "");
+    }
+
+    #[test]
+    fn save_folder_choice() {
+        // 예전에 폴더를 정해 두었으면 그 폴더를 그대로 쓴다
+        for (dir, want) in [("", Some("")), ("X:\\out", Some("X:\\out"))] {
+            let mut c = Config { config_version: 11, file_out_dir: dir.into(), ..Default::default() };
+            c.migrate();
+            assert_eq!(c.file_dir(), want);
+        }
+        let mut c = Config { file_out_custom: true, ..Default::default() };
+        assert_eq!(c.file_dir(), None);
+        c.file_out_dir = "X:\\out".into();
+        assert_eq!(c.file_dir(), Some("X:\\out"));
+        c.file_out_custom = false;
+        assert_eq!(c.file_dir(), Some(""));
     }
 
     #[test]

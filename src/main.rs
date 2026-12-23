@@ -98,7 +98,10 @@ fn main() -> eframe::Result<()> {
             let s = found.as_ref().filter(|d| d.confidence >= lang::SURE).map(|d| d.code);
             let tgt = lang::auto_target(s.unwrap_or(""), &cfg.primary_lang, &cfg.secondary_lang);
             let en = |c: &str| lang::by_code(c).map(|l| l.english.to_string()).unwrap_or_default();
-            let out = args.get(3).map(std::path::PathBuf::from).unwrap_or_else(|| doc::default_out_path(&src, d.kind, &cfg.file_out_dir, &tgt));
+            let out = match args.get(3) {
+                Some(p) => std::path::PathBuf::from(p),
+                None => doc::default_out_path(&src, d.kind, cfg.file_dir().ok_or_else(|| anyhow::anyhow!("저장할 폴더가 지정되지 않았습니다"))?, &tgt),
+            };
             let runner = cfg.runner().cloned().ok_or_else(|| anyhow::anyhow!("CLI 없음"))?;
             eprintln!("[{} {}] {} 문단 {}개, {:?} -> {}, 동시 {}", runner.name, runner.model, d.kind.label(), d.segments.len(), s, tgt, cfg.file_parallel);
             eprintln!("{}", d.note);

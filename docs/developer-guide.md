@@ -86,7 +86,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 
 | 항목 | 뜻 |
 | --- | --- |
-| `config_version` | 설정 판 번호. 기본값에 항목을 더하거나 바꾸면 올립니다. 파일의 번호가 낮으면 프로그램이 `Config::migrate`의 단계대로 고치고, 고치기 전의 파일을 `config.json.before-v<번호>.bak`으로 남긴 뒤 다시 씁니다. 판 3: Claude 모델이 예전 기본값 `claude-haiku-5-5`이면 `claude-sonnet-5-5`로. 판 4: `hotkey` 항목을 없앰(읽을 때 무시, 다시 쓸 때 빠짐), `chunk_chars`를 더함. 판 5: `chunk_context_chars`를 더함. 판 6: 예전 기본 agy 명령이면 `session_cmd`를 채움. 판 7: 예전 기본 agy 명령·`session_cmd`에 `--settings AGY_DENY`(도구 거부 규칙)를 더함. 판 8: 비어 있는 claude·codex의 `image_cmd`를 채움. 판 9: 예전 기본 claude 명령이면 `session_cmd`·`session_format`을 채움. 판 10: 예전 기본 codex 명령이면 같은 두 항목을 채움. 판 11: 예전 기본 claude 명령이면 `models_cmd`·`models_format`을 채움. 설정 파일이 **없을 때만** 처음 실행으로 보고 기본값을 저장합니다. 읽지 못하거나(잠김, UTF-8 아님) 형식이 틀리면 원본은 그대로 두고 `config.json.broken-<시각>.bak` 사본을 남긴 뒤, 기본값으로 시작하되 그 실행 동안 저장을 막고(`SAVE_BLOCKED`) 화면에 알립니다. 저장은 `.part`에 쓴 뒤 바꿔 넣습니다 |
+| `config_version` | 설정 판 번호. 기본값에 항목을 더하거나 바꾸면 올립니다. 파일의 번호가 낮으면 프로그램이 `Config::migrate`의 단계대로 고치고, 고치기 전의 파일을 `config.json.before-v<번호>.bak`으로 남긴 뒤 다시 씁니다. 판 3: Claude 모델이 예전 기본값 `claude-haiku-5-5`이면 `claude-sonnet-5-5`로. 판 4: `hotkey` 항목을 없앰(읽을 때 무시, 다시 쓸 때 빠짐), `chunk_chars`를 더함. 판 5: `chunk_context_chars`를 더함. 판 6: 예전 기본 agy 명령이면 `session_cmd`를 채움. 판 7: 예전 기본 agy 명령·`session_cmd`에 `--settings AGY_DENY`(도구 거부 규칙)를 더함. 판 8: 비어 있는 claude·codex의 `image_cmd`를 채움. 판 9: 예전 기본 claude 명령이면 `session_cmd`·`session_format`을 채움. 판 10: 예전 기본 codex 명령이면 같은 두 항목을 채움. 판 11: 예전 기본 claude 명령이면 `models_cmd`·`models_format`을 채움. 판 12: `file_out_custom`을 더함(`file_out_dir`이 있으면 참). 설정 파일이 **없을 때만** 처음 실행으로 보고 기본값을 저장합니다. 읽지 못하거나(잠김, UTF-8 아님) 형식이 틀리면 원본은 그대로 두고 `config.json.broken-<시각>.bak` 사본을 남긴 뒤, 기본값으로 시작하되 그 실행 동안 저장을 막고(`SAVE_BLOCKED`) 화면에 알립니다. 저장은 `.part`에 쓴 뒤 바꿔 넣습니다 |
 | `active_runner` | 고른 CLI의 `id` |
 | `close_to_tray` | 창을 닫으면 트레이로 숨김 |
 | `history_max` | 남길 번역 기록 수(0이면 남기지 않음) |
@@ -98,7 +98,7 @@ Windows에서 npm으로 설치한 `claude`는 `claude.cmd`이므로 실행기는
 | `glossary` | 용어집. 한 줄에 하나씩 `원문 = 번역`. 기본은 빈 글이라 판 번호를 올리지 않았다 |
 | `theme` | 테마. `system`(기본), `light`, `dark`. 모르는 값이면 `system`처럼 다룬다 |
 | `file_parallel` | 파일 번역에서 동시에 돌릴 CLI 수(기본 3, 1~8) |
-| `file_out_dir` | 파일 번역 결과의 기본 저장 폴더. 비면 원본 파일이 있는 폴더 |
+| `file_out_custom`, `file_out_dir` | 파일 번역 결과를 저장할 곳(파일 번역 탭에서 고름). 앞의 것이 거짓이면 원본 파일과 같은 폴더, 참이면 `file_out_dir`. 참인데 폴더가 비어 있으면 번역을 시작하지 않는다(`Config::file_dir`) |
 | `double_copy`, `double_copy_ms` | `Ctrl+C` 두 번 사용과 간격 |
 | `auto_translate`, `debounce_ms` | 자동 번역과 기다리는 시간 |
 | `timeout_secs` | 번역 한 번의 시간 제한 |
