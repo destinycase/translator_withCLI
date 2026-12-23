@@ -49,6 +49,8 @@ struct ImgTr {
     original: String,
     translated: String,
     generation: u64,
+    /// 번역이 끝나면 남길 기록. 언어는 끝난 뒤 읽은 글로 정한다
+    pending: Option<history::Entry>,
 }
 
 /// 기본 창 오른쪽의 옆 패널. 한 번에 하나만 열리고, 모두 같은 자리와 너비를 쓴다
@@ -374,6 +376,7 @@ impl App {
         let english = |c: &str| lang::by_code(c).map(|l| l.english.to_string()).unwrap_or_else(|| c.to_string());
         let fallback = if target == self.cfg.primary_lang { &self.cfg.secondary_lang } else { &self.cfg.primary_lang };
         self.pending = Some(history::Entry {
+            kind: history::Kind::Text,
             time: String::new(),
             source: source.clone().unwrap_or_else(|| self.detected.map(|(c, _)| c.to_string()).unwrap_or_default()),
             target: target.clone(),
@@ -674,6 +677,7 @@ impl App {
         let mut open = true;
         let mut load: Option<usize> = None;
         let mut remove: Option<usize> = None;
+        let mut missing: Option<String> = None;
         let mut clear = false;
         {
             theme::header(ui, "번역 기록", &format!("{}개", self.history.entries.len()), |ui| {
@@ -686,7 +690,7 @@ impl App {
                     self.history_clear_armed = !self.history_clear_armed;
                 }
             });
-            ui.add(theme::field(&mut self.history_query).hint_text("찾기: 원문이나 번역문의 글").desired_width(f32::INFINITY));
+            ui.add(theme::field(&mut self.history_query).hint_text("찾기: 원문이나 번역문의 글, 파일 이름").desired_width(f32::INFINITY));
             if self.cfg.history_max == 0 {
                 ui.weak("기록을 남기지 않는 중입니다(설정의 '남길 번역 기록 수'가 0).");
             }
@@ -702,11 +706,40 @@ impl App {
                     };
                     theme::card(ui).show(ui, |ui| {
                         ui.set_width(ui.available_width().max(0.0));
-                        ui.add(egui::Label::new(egui::RichText::new(format!("{} · {} → {} · {} {}", e.time, lang::label(&e.source), lang::label(&e.target), e.runner, e.model)).weak().small()).wrap());
+                        let kind = match e.kind {
+                            history::Kind::Text => "글",
+                            history::Kind::File => "파일",
+                            history::Kind::Image => "이미지",
+                        };
+                        ui.add(egui::Label::new(egui::RichText::new(format!("{kind} · {} · {} → {} · {} {}", e.time, lang::label(&e.source), lang::label(&e.target), e.runner, e.model)).weak().small()).wrap());
+                        if e.kind == history::Kind::File {
+                            let (src, out) = (std::path::Path::new(&e.input), std::path::Path::new(&e.output));
+                            ui.add(egui::Label::new(files::file_name(src)).truncate()).on_hover_text(&e.input);
+                            ui.add(egui::Label::new(egui::RichText::new(format!("→ {}", files::file_name(out))).strong()).truncate()).on_hover_text(&e.output);
+                            if let Some(d) = out.parent() {
+                                ui.add(egui::Label::new(egui::RichText::new(d.display().to_string()).weak().small()).wrap());
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("파일 열기").on_hover_text("번역한 파일을 엽니다").clicked() && !files::open_file(out) {
+                                    missing = Some(format!("번역한 파일이 없습니다(옮겼거나 지웠습니다): {}", e.output));
+                                }
+                                if ui.button("폴더 열기").on_hover_text("번역한 파일이 있는 폴더를 엽니다").clicked() && !files::show_in_folder(out) {
+                                    missing = Some(format!("폴더가 없습니다: {}", out.parent().unwrap_or(out).display()));
+                                }
+                                if ui.button("원본 열기").on_hover_text("번역하기 전의 파일을 엽니다").clicked() && !files::open_file(src) {
+                                    missing = Some(format!("원본 파일이 없습니다(옮겼거나 지웠습니다): {}", e.input));
+                                }
+                                if ui.button("지우기").on_hover_text("기록만 지웁니다. 파일은 그대로입니다").clicked() {
+                                    remove = Some(i);
+                                }
+                            });
+                            return;
+                        }
                         ui.label(one(&e.input));
                         ui.label(egui::RichText::new(one(&e.output)).strong());
                         ui.horizontal(|ui| {
-                            if ui.button("불러오기").on_hover_text("원문과 번역을 칸에 넣습니다").clicked() {
+                            let hint = if e.kind == history::Kind::Image { "읽은 원문과 번역을 이미지 번역 탭에서 봅니다" } else { "원문과 번역을 칸에 넣습니다" };
+                            if ui.button("불러오기").on_hover_text(hint).clicked() {
                                 load = Some(i);
                             }
                             if ui.button("지우기").clicked() {
@@ -720,7 +753,28 @@ impl App {
         if !open {
             self.side = None;
         }
+        if let Some(m) = missing {
+            self.say(m, true);
+        }
+        if let Some(i) = load.filter(|i| self.history.entries[*i].kind == history::Kind::Image) {
+            load = None;
+            let e = self.history.entries[i].clone();
+            if self.img.busy {
+                // 하던 번역이 불러온 글을 덮지 않게 끊는다
+                self.img_cancel.kill();
+                self.img.busy = false;
+                self.img.generation += 1;
+            }
+            self.tab = Tab::Image;
+            self.img.original = e.input;
+            self.img.translated = e.output;
+            self.img.error = false;
+            // 그림은 기록에 없으므로 왼쪽에 다른 그림이 남아 있을 수 있다
+            let other = if self.img.pic.is_some() { " · 왼쪽 그림과는 다른 글일 수 있습니다" } else { "" };
+            self.img.message = format!("기록을 불러왔습니다 ({}){other}", e.time);
+        }
         if let Some(i) = load {
+            self.tab = Tab::Text;
             if self.busy {
                 // 하던 번역이 불러온 글을 덮지 않게 끊는다
                 self.stop();
@@ -1353,6 +1407,17 @@ impl App {
     }
 
     /// 이미지 번역의 대상 언어: 위쪽 줄에서 정했으면 그 언어, 자동이면 주 언어(이미 주 언어면 보조 언어)
+    fn img_entry(&self, runner: &crate::config::Runner, input: String) -> history::Entry {
+        history::Entry {
+            kind: history::Kind::Image,
+            source: self.source.clone(),
+            target: self.target.clone(),
+            runner: runner.id.clone(),
+            model: runner.model.clone(),
+            input,
+            ..Default::default()
+        }
+    }
     fn img_request(&self) -> Request {
         let english = |c: &str| lang::by_code(c).map(|l| l.english.to_string()).unwrap_or_else(|| c.to_string());
         let (target, fallback) = if self.target == "auto" {
@@ -1392,6 +1457,7 @@ impl App {
         self.img.busy = true;
         self.img.error = false;
         self.img.started = Some(Instant::now());
+        self.img.pending = Some(self.img_entry(&runner, String::new()));
         self.img.message = format!("{} 이미지 읽고 번역하는 중… ({})", runner.name, if sel.is_some() { "고른 영역" } else { "그림 전체" });
         let timeout = Duration::from_secs(self.cfg.timeout_secs.max(5));
         let tx = self.img_tx.clone();
@@ -1424,6 +1490,7 @@ impl App {
         self.img.busy = true;
         self.img.error = false;
         self.img.started = Some(Instant::now());
+        self.img.pending = Some(self.img_entry(&runner, req.text.clone()));
         self.img.message = format!("{} 원문을 다시 번역하는 중…", runner.name);
         let timeout = Duration::from_secs(self.cfg.timeout_secs.max(5));
         let tx = self.img_tx.clone();
@@ -1446,6 +1513,20 @@ impl App {
                 Ok((o, t)) => {
                     if !retranslate {
                         self.img.original = o;
+                    }
+                    if let Some(mut e) = self.img.pending.take() {
+                        if !retranslate {
+                            e.input = self.img.original.clone();
+                        }
+                        e.time = history::now();
+                        e.output = t.clone();
+                        if e.source == "auto" {
+                            e.source = self.detector.detect(&e.input).map(|d| d.code.to_string()).unwrap_or_default();
+                        }
+                        if e.target == "auto" {
+                            e.target = lang::auto_target(&e.source, &self.cfg.primary_lang, &self.cfg.secondary_lang);
+                        }
+                        self.history.add(e, self.cfg.history_max);
                     }
                     self.img.translated = t;
                     self.img.error = false;

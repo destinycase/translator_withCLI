@@ -4,8 +4,23 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// 무엇을 번역한 기록인지
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Text,
+    /// 파일 번역. `input`은 원본 파일, `output`은 결과 파일의 경로(내용은 남기지 않는다)
+    File,
+    /// 이미지 번역. `input`은 그림에서 읽은 원문(그림은 남기지 않는다)
+    Image,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Entry {
+    /// 없으면(예전 기록) 글 번역
+    #[serde(default)]
+    pub kind: Kind,
     /// 한국 시간 등 이 PC의 지역 시각, "YYYY-MM-DD HH:MM:SS"
     pub time: String,
     pub source: String,
@@ -76,13 +91,14 @@ impl History {
     }
 
     /// 기록을 더한다. 같은 원문·번역 언어·CLI의 마지막 기록이면 새로 쓰지 않고 바꾼다.
+    /// 파일은 결과 파일까지 같을 때만(덮어썼을 때) 바꾼다.
     /// `max`를 넘으면 오래된 것부터 지운다. `max == 0`이면 남기지 않는다.
     pub fn add(&mut self, e: Entry, max: usize) {
         if max == 0 {
             return;
         }
         match self.entries.last_mut() {
-            Some(last) if last.input == e.input && last.target == e.target && last.runner == e.runner && last.model == e.model => *last = e,
+            Some(last) if last.kind == e.kind && (e.kind != Kind::File || last.output == e.output) && last.input == e.input && last.target == e.target && last.runner == e.runner && last.model == e.model => *last = e,
             _ => self.entries.push(e),
         }
         if self.entries.len() > max {
@@ -169,7 +185,7 @@ mod tests {
     use super::*;
 
     fn entry(input: &str) -> Entry {
-        Entry { time: now(), source: "en".into(), target: "ko".into(), runner: "claude".into(), model: "m".into(), input: input.into(), output: "o".into() }
+        Entry { kind: Kind::Text, time: now(), source: "en".into(), target: "ko".into(), runner: "claude".into(), model: "m".into(), input: input.into(), output: "o".into() }
     }
 
     #[test]
@@ -194,6 +210,26 @@ mod tests {
         h.add(entry("more"), 10);
         let kept = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("broken")).count();
         assert!(kept >= 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kinds_are_kept_apart() {
+        let dir = std::env::temp_dir().join(format!("tw-hist-kind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.jsonl");
+        // 종류가 없는 예전 기록은 글 번역이다
+        std::fs::write(&path, "{\"time\":\"2026-12-01 10:00:00\",\"source\":\"en\",\"target\":\"ko\",\"runner\":\"claude\",\"model\":\"m\",\"input\":\"a\",\"output\":\"b\"}\n").unwrap();
+        let mut h = History::load_from(path.clone());
+        assert!(h.warning.is_none() && h.entries[0].kind == Kind::Text);
+        let file = |out: &str| Entry { kind: Kind::File, output: out.into(), ..entry("X:\\a.docx") };
+        h.add(Entry { kind: Kind::Image, ..entry("a") }, 10);
+        h.add(file("a_ko.docx"), 10);
+        h.add(file("a_ko (2).docx"), 10); // 다른 결과 파일 → 따로 남긴다
+        h.add(file("a_ko (2).docx"), 10); // 덮어씀 → 바꾼다
+        let kinds: Vec<Kind> = History::load_from(path).entries.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, [Kind::Text, Kind::Image, Kind::File, Kind::File]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

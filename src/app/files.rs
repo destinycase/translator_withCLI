@@ -57,11 +57,34 @@ pub(super) struct Files {
     reading: Option<u64>,
     progress: (usize, usize),
     started: Option<Instant>,
+    /// 지금 번역하는 파일이 끝나면 남길 기록
+    pending: Option<history::Entry>,
     pub message: String,
     pub error: bool,
 }
 
-fn file_name(p: &Path) -> String {
+/// 파일을 그 형식의 프로그램으로 연다. 파일이 없으면 거짓
+pub(super) fn open_file(p: &Path) -> bool {
+    p.is_file() && std::process::Command::new("explorer").arg(p).spawn().is_ok()
+}
+
+/// 탐색기에서 폴더를 열고 그 파일을 고른다. 파일이 없으면 폴더만 연다. 폴더도 없으면 거짓
+pub(super) fn show_in_folder(p: &Path) -> bool {
+    let mut c = std::process::Command::new("explorer");
+    if p.is_file() {
+        // 경로만 따옴표로 감싸야 빈칸이나 쉼표가 있어도 고른다
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::raw_arg(&mut c, format!("/select,\"{}\"", p.display()));
+    } else {
+        match p.parent() {
+            Some(d) if d.is_dir() => c.arg(d),
+            _ => return false,
+        };
+    }
+    c.spawn().is_ok()
+}
+
+pub(super) fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
 }
 
@@ -238,8 +261,13 @@ impl App {
                 }
                 FileMsg::Done(r, took) => {
                     self.files.current = None;
+                    let entry = self.files.pending.take();
                     match r {
                         Ok(p) => {
+                            if let Some(e) = entry {
+                                let e = history::Entry { time: history::now(), output: p.to_string_lossy().to_string(), ..e };
+                                self.history.add(e, self.cfg.history_max);
+                            }
                             if let Some(i) = self.files.get(id) {
                                 i.step = Step::Done;
                                 i.text = format!("완료 · {:.1}초", took.as_secs_f32());
@@ -369,6 +397,15 @@ impl App {
         self.file_cancel = Cancel::default();
         let cancel = self.file_cancel.clone();
         self.files.current = Some(id);
+        self.files.pending = Some(history::Entry {
+            kind: history::Kind::File,
+            source: source.clone().or(det.map(|(c, _)| c.to_string())).unwrap_or_default(),
+            target: target.clone(),
+            runner: job.runner.id.clone(),
+            model: job.runner.model.clone(),
+            input: doc.path.to_string_lossy().to_string(),
+            ..Default::default()
+        });
         self.files.progress = (0, doc.segments.len());
         let text = format!("{} 번역 중… ({} → {}, 최대 {}부분 동시)", job.runner.name, source.as_deref().map(lang::label).unwrap_or("자동"), lang::label(&target), job.parallel.clamp(1, 8));
         self.files.note(text, false);
@@ -436,7 +473,11 @@ impl App {
 
     fn file_run_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.files.active || self.files.current.is_some() {
-            if ui.add_enabled(self.files.active, egui::Button::new("중지")).on_hover_text("번역하던 파일을 멈춥니다. 기다리는 파일은 목록에 남습니다").clicked() {
+            // 시작 단추와 같은 자리에 나온다. 두 번 누르거나 Enter를 길게 눌러 시작하자마자 멈추지 않게,
+            // 단추의 id를 따로 두고(키보드 초점을 이어받지 않는다) 잠깐은 눌리지 않게 한다
+            let settled = self.files.started.is_none_or(|t| t.elapsed() > Duration::from_millis(700));
+            let stop = ui.push_id("stop", |ui| ui.add_enabled(self.files.active && settled, egui::Button::new("중지"))).inner;
+            if stop.on_hover_text("번역하던 파일을 멈춥니다. 기다리는 파일은 목록에 남습니다").clicked() {
                 self.file_stop();
             }
             let (d, n) = self.files.progress;
@@ -570,21 +611,27 @@ impl App {
             ui.add(egui::Label::new(egui::RichText::new(&item.text).color(red).small()).wrap());
         }
         match item.step {
-            Step::Done => line(ui, &mut |ui| {
+            Step::Done => {
+                let mut found = true;
+                line(ui, &mut |ui| {
                 if ui.button("다시").on_hover_text("다시 차례를 기다리게 합니다. 번역하면 앞서 만든 파일을 덮어씁니다").clicked() {
                     *ask = Some(Ask::Again(item.id));
                 }
                 let Some(p) = &item.made else { return };
                 if ui.button("폴더 열기").clicked() {
-                    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
+                    found = show_in_folder(p);
                 }
                 if ui.button("파일 열기").clicked() {
-                    let _ = std::process::Command::new("explorer").arg(p).spawn();
+                    found = open_file(p);
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(format!("→ {}", file_name(p))).truncate()).on_hover_text(p.display().to_string());
                 });
-            }),
+                });
+                if !found {
+                    item.text = "파일이 없습니다(옮겼거나 지웠습니다)".into();
+                }
+            }
             Step::Run => {
                 ui.add(egui::Label::new(format!("→ {}", item.out)).truncate());
             }
